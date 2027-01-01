@@ -1,6 +1,6 @@
 // R301 F: the chat uses the Model test by itself. The choice is made in packages/shared/src/pickModel.ts (the Model test
 // page uses the same function); here are the results of real 3D work, what the AI is told, and its tool best_model_for.
-import { candidatesOf, type Candidate, FULLY_RIGHT, isOut, PICK_LEVELS, type PickLevel, pickName, pickWork, type RealScores, type Row, rowsFor, SAME_POINTS, tableText, type WorkBest, WORK_KINDS, type WorkKind, WORKS } from '@hivemind/shared';
+import { busyText, candidatesOf, type Candidate, FULLY_RIGHT, isOut, PICK_LEVELS, type PickLevel, pickName, pickWork, type RealScores, type Row, rowsFor, SAME_POINTS, speedText, tableText, type WorkBest, WORK_KINDS, type WorkKind, WORKS } from '@hivemind/shared';
 import { getSetting, setSetting } from '../db/index.js';
 import type { AgentTool } from './chatAgent.js';
 
@@ -39,9 +39,9 @@ export interface WorkPick {
   check?: WorkBest;
 }
 /** The table and the pick; `list` = the models that are installed, allowed and fit. */
-export const choose = (work: WorkKind, level: PickLevel, list: readonly Candidate[], current?: string): WorkChoice => ({
-  pick: pickWork(work, level, list, current),
-  rows: rowsFor(work, level, list),
+export const choose = (work: WorkKind, level: PickLevel, list: readonly Candidate[], current?: string, readTokens?: number): WorkChoice => ({
+  pick: pickWork(work, level, list, current, readTokens),
+  rows: rowsFor(work, level, list, readTokens),
 });
 export { candidatesOf };
 
@@ -59,13 +59,12 @@ export function choiceNote(work: WorkKind, level: PickLevel, c: WorkChoice, o: {
 export const choiceLine = (p: WorkBest, using = p.id) => {
   const { row, slower: s } = p;
   // R318: "X for hard coding: 100%, 58 tokens/s (Y also has 100% but is 6x slower)".
-  const short = `${pickName(p.id)} for ${p.level} ${WORKS[p.work].label}: ${p.learned ? `as good in ${row.real?.good} real jobs` : `${row.score}%`}, ${pace(row)}${s ? ` (${pickName(s.id)} ${p.learned ? 'has' : 'also has'} ${s.score}% but is ${timesSlower(s, row)}x slower)` : ''}`;
+  const short = `${pickName(p.id)} for ${p.level} ${WORKS[p.work].label}: ${p.learned ? `as good in ${row.real?.good} real jobs` : `${row.score}%`}, ${speedText(row)}${p.busy ? `, ${busyText(p.busy, row)}` : ''}${s ? ` (${pickName(s.id)} ${p.learned ? 'has' : 'also has'} ${s.score}% but is ${timesSlower(s, row)}x slower)` : ''}`;
   return `🏅 ${p.known ? short : p.id === using ? p.why : `${pickName(using)} for this ${p.level} ${WORKS[p.work].noun}: your present choice`}${p.note ? ` (${p.note})` : ''}`;
 };
-const pace = (r: Row) => (r.tps ? `${r.tps < 10 ? Math.round(r.tps * 10) / 10 : Math.round(r.tps)} tokens/s` : 'speed not measured');
 const timesSlower = (slow: Row, fast: Row) => Math.round(slow.ms / Math.max(1, fast.ms));
 /** R318: unsure, so the fast one goes first. */
-export const tryLine = (p: WorkBest) => `🏅 Trying ${pickName(p.tryFirst!.id)} first for ${p.level} ${WORKS[p.work].label}: ${p.tryFirst!.score}%, ${pace(p.tryFirst!)} (${pickName(p.id)} has ${p.row.score}% but is ${timesSlower(p.row, p.tryFirst!)}x slower). The result is measured.`;
+export const tryLine = (p: WorkBest) => `🏅 Trying ${pickName(p.tryFirst!.id)} first for ${p.level} ${WORKS[p.work].label}: ${p.tryFirst!.score}%, ${speedText(p.tryFirst!)} (${pickName(p.id)} has ${p.row.score}% but is ${timesSlower(p.row, p.tryFirst!)}x slower). The result is measured.`;
 
 /** R318: how a try ended. `first` = the fast one's measured score, `second` = the better one's (undefined: it did not run or was not measured). */
 export function tryResult(o: { fast: string; better: string; first: number; second?: number; ran: boolean; /** It kept getting one part wrong: any gain counts. */ stuck?: boolean }): { tried?: 'good' | 'worse'; keep: 'fast' | 'better'; line: string } {
@@ -126,7 +125,7 @@ export function rankText(work: WorkKind, levels: string, list: readonly Ranked[]
   const line = (r: Ranked, i: number) =>
     [
       `${i + 1}. ${r.id}: ${r.pct === undefined ? 'not tested' : `${r.pct}%, ${r.right} of ${r.asked} jobs right`}${r.levels.length > 1 ? ` (${r.levels.map((l) => `${l.level} ${l.pct === undefined ? '-' : `${l.pct}%`}`).join(', ')})` : ''}${r.known || r.pct === undefined ? '' : ' (test not complete)'}`,
-      r.row.tps ? `${r.row.tps < 10 ? Math.round(r.row.tps * 10) / 10 : Math.round(r.row.tps)} tokens/s` : 'speed not measured',
+      `${speedText(r.row)}${r.row.busy ? ` (${busyText(r.row.busy, r.row)})` : ''}`,
       `about ${Math.max(1, Math.round(r.row.ms / 60_000))} min for a whole ${r.levels[0].level} task`,
       ...(r.row.tools ? [r.out ? `tools: no (${r.row.tools.why})` : 'tools: yes'] : []),
       ...(r.row.loaded ? ['in the card now'] : r.row.loadMs ? [`loads in ${Math.round(r.row.loadMs / 1000)} s`] : []),

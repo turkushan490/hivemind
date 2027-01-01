@@ -4,7 +4,8 @@
 //   2. It counts by what was really done: with jobs of that level not run it is "not known", however high. Few jobs are
 //      less certain: compared is the lower end of what the score can mean.
 //   3. Quality first, then speed: models within the uncertainty (5 points, or one job) are equally good, and of those the
-//      one that has the whole task done first wins (load time + tokens / tokens per second).
+//      one that has the whole task done first wins: load + read + write, on the card it would get now (seat), and the
+//      wait when it would push out a model that somebody is using.
 //   4. A model that cannot finish in the time there is does not win; it is named, so that it can be offered.
 // Pure: no I/O. Whoever calls it knows what is installed, fits and is allowed.
 
@@ -21,22 +22,24 @@ export interface WorkInfo {
   benches: readonly string[];
   /** About how many tokens a whole task writes, per level (thinking, rounds and repairs with it). */
   tokens: Record<PickLevel, number>;
+  /** R348: about how many it reads: instructions, tools, the chat and the tool results. What is read once is kept, so this is the length at the end. */
+  reads: Record<PickLevel, number>;
   /** The context such a task needs. */
   ctx: number;
   /** R318: the work is done by calling tools: a model that cannot is out. */
   tools?: true;
 }
 export const WORKS: Record<WorkKind, WorkInfo> = {
-  build3d: { label: '3D building', noun: '3D model', benches: ['build3d'], tokens: { easy: 3000, normal: 8000, hard: 30_000 }, ctx: 16_384, tools: true },
-  check3d: { label: '3D checking', noun: '3D check', benches: ['check3d'], tokens: { easy: 600, normal: 1500, hard: 4000 }, ctx: 8192 },
-  code: { label: 'coding', noun: 'coding job', benches: ['code'], tokens: { easy: 2000, normal: 8000, hard: 25_000 }, ctx: 16_384, tools: true },
-  pictures: { label: 'picture prompts', noun: 'picture job', benches: ['prompts', 'syntax'], tokens: { easy: 500, normal: 1500, hard: 3000 }, ctx: 8192, tools: true },
-  tools: { label: 'tool work', noun: 'tool job', benches: ['tools'], tokens: { easy: 800, normal: 3000, hard: 10_000 }, ctx: 16_384, tools: true },
-  agent: { label: 'agent work', noun: 'agent job', benches: ['agent', 'tools'], tokens: { easy: 1500, normal: 6000, hard: 20_000 }, ctx: 16_384, tools: true },
-  planning: { label: 'planning', noun: 'plan', benches: ['planning', 'decisions'], tokens: { easy: 300, normal: 500, hard: 1000 }, ctx: 8192 },
-  chat: { label: 'writing and chat', noun: 'answer', benches: ['chat', 'instructions'], tokens: { easy: 400, normal: 1000, hard: 3000 }, ctx: 8192 },
-  long: { label: 'long texts', noun: 'long text', benches: ['long'], tokens: { easy: 500, normal: 1000, hard: 2000 }, ctx: 16_384 },
-  vision: { label: 'looking at pictures', noun: 'look at pictures', benches: ['vision'], tokens: { easy: 300, normal: 600, hard: 1200 }, ctx: 8192 },
+  build3d: { label: '3D building', noun: '3D model', benches: ['build3d'], tokens: { easy: 3000, normal: 8000, hard: 30_000 }, reads: { easy: 8000, normal: 14000, hard: 30000 }, ctx: 16_384, tools: true },
+  check3d: { label: '3D checking', noun: '3D check', benches: ['check3d'], tokens: { easy: 600, normal: 1500, hard: 4000 }, reads: { easy: 2000, normal: 3000, hard: 6000 }, ctx: 8192 },
+  code: { label: 'coding', noun: 'coding job', benches: ['code'], tokens: { easy: 2000, normal: 8000, hard: 25_000 }, reads: { easy: 8000, normal: 14000, hard: 30000 }, ctx: 16_384, tools: true },
+  pictures: { label: 'picture prompts', noun: 'picture job', benches: ['prompts', 'syntax'], tokens: { easy: 500, normal: 1500, hard: 3000 }, reads: { easy: 5000, normal: 6000, hard: 8000 }, ctx: 8192, tools: true },
+  tools: { label: 'tool work', noun: 'tool job', benches: ['tools'], tokens: { easy: 800, normal: 3000, hard: 10_000 }, reads: { easy: 7000, normal: 12000, hard: 25000 }, ctx: 16_384, tools: true },
+  agent: { label: 'agent work', noun: 'agent job', benches: ['agent', 'tools'], tokens: { easy: 1500, normal: 6000, hard: 20_000 }, reads: { easy: 7000, normal: 14000, hard: 30000 }, ctx: 16_384, tools: true },
+  planning: { label: 'planning', noun: 'plan', benches: ['planning', 'decisions'], tokens: { easy: 300, normal: 500, hard: 1000 }, reads: { easy: 1500, normal: 2000, hard: 3000 }, ctx: 8192 },
+  chat: { label: 'writing and chat', noun: 'answer', benches: ['chat', 'instructions'], tokens: { easy: 400, normal: 1000, hard: 3000 }, reads: { easy: 1000, normal: 2000, hard: 4000 }, ctx: 8192 },
+  long: { label: 'long texts', noun: 'long text', benches: ['long'], tokens: { easy: 500, normal: 1000, hard: 2000 }, reads: { easy: 6000, normal: 12000, hard: 30000 }, ctx: 16_384 },
+  vision: { label: 'looking at pictures', noun: 'look at pictures', benches: ['vision'], tokens: { easy: 300, normal: 600, hard: 1200 }, reads: { easy: 1500, normal: 2000, hard: 3000 }, ctx: 8192 },
 };
 export const WORK_KINDS = Object.keys(WORKS) as WorkKind[];
 
@@ -57,6 +60,16 @@ export const TRY_LEARN = 3;
 export const FULLY_RIGHT = 95;
 /** What a model writes per second when nobody measured it. */
 const UNKNOWN_TPS = 5;
+/** R348: reading goes at least this many times faster than writing, when nobody measured it (a careful guess: on a card it is 9 to 100 times). */
+const READ_FASTER = 10;
+/** R348: how much slower the processor writes than a card, when nobody measured either. */
+const CPU_SLOWER = 6;
+/** R348: a model that pushes out one that somebody is using waits for it, and that one is loaded again: a load there and back.
+ *  Real loads of big models took 90 to 500 s, so this is the low end. */
+export const BUSY_WAIT_MS = 180_000;
+/** R348: bytes per second from the disk to a card, at best. Measured on a Tesla T4; the good measures of the other card were no faster. */
+const LOAD_SPEED = 0.8e9;
+const GiB = 1024 ** 3;
 /** Real work counts this much per result, up to a quarter of the score. */
 const REAL_EACH = 0.05;
 const REAL_MAX = 0.25;
@@ -112,6 +125,21 @@ export function toolsFact(cases: readonly PickCase[] | undefined, level: PickLev
   if (f.pct !== undefined && f.done === f.asked) return f.pct >= TOOLS_OK ? { ok: true, pct: f.pct } : { ok: false, pct: f.pct, why: `cannot use tools: ${f.pct}%` };
   return { ok: false, ...pct, why: `tools not tested at ${level}` };
 }
+export interface SpeedOn {
+  tps: number;
+  read?: number;
+}
+/** R348: a card as it is now; in the order of the router, the fastest first. */
+export interface CardNow {
+  label: string;
+  /** Room for a model; what can be unloaded there counts as free. */
+  free?: number;
+  /** All its memory. */
+  total?: number;
+  /** An answer is being written there. */
+  busy?: boolean;
+  models: { id: string; bytes: number }[];
+}
 export interface Candidate {
   /** "<provider>/<model>". */
   id: string;
@@ -122,6 +150,20 @@ export interface Candidate {
   loadMs?: number | null;
   /** In the card now: no load time. */
   loaded?: boolean;
+  /** R348: tokens read per second. */
+  read?: number;
+  /** The card these speeds are of. */
+  card?: string;
+  /** Speeds measured on other cards, by name. */
+  speeds?: Record<string, SpeedOn>;
+  /** The file. */
+  size?: number;
+  /** Somebody is using what it would push out. */
+  waitMs?: number;
+  /** The card it would have had, when that one is taken now. */
+  busy?: string;
+  /** What it would be with every card free. */
+  idle?: Pick<Candidate, 'tps' | 'read' | 'loadMs'>;
   /** Longest context it takes. */
   ctx?: number;
   /** Real work at this level. */
@@ -147,8 +189,13 @@ export interface Row extends LevelFacts {
   real?: RealWork;
   at?: string;
   tools?: ToolsFact;
-  /** The whole task, expected. */
+  card?: string;
+  waitMs?: number;
+  busy?: string;
+  /** The whole task, expected: wait, load, read and write. */
   ms: number;
+  /** The same with every card free. */
+  idleMs: number;
 }
 export interface WorkBest {
   id: string;
@@ -168,6 +215,8 @@ export interface WorkBest {
   tryFirst?: Row;
   /** R318: a fast one that proved as good in real work: its results keep counting. */
   learned?: true;
+  /** R348: the card that is taken now, when another model (or this one on a faster card) would do it with that card free. */
+  busy?: string;
   row: Row;
 }
 
@@ -187,8 +236,68 @@ export const pickName = (id: string) =>
 /** Out: it cannot do this work with tools. */
 export const isOut = (r: { tools?: ToolsFact }) => r.tools?.ok === false;
 
-/** Every candidate with its numbers at this level, best first. */
-export function rowsFor(work: WorkKind, level: PickLevel, list: readonly Candidate[]): Row[] {
+/** Never faster than the disk gives it: short times were measured with the file still in memory. */
+const realLoad = (ms: number | null | undefined, size?: number) => (size ? Math.round(Math.max(ms ?? 0, (size / LOAD_SPEED) * 1000)) : ms);
+
+/**
+ * R348: a candidate on the card it would get now, with the speeds of THAT card: measured there, else scaled by the two cards
+ * (`scale`: one small model measured on each). The order is the router's: a free card with room, one in use, the most room
+ * (the rest on the processor), the processor.
+ */
+export function seat(c: Candidate, cards: readonly CardNow[], scale: Readonly<Record<string, SpeedOn>> = {}): Candidate {
+  const on = cards.find((x) => x.models.some((m) => m.id === c.id));
+  // A speed nobody measured stays unknown.
+  if (!cards.length || !c.size || !c.tps) return on ? { ...c, loaded: true } : c;
+  const { size, tps: wrote } = c;
+  const totals = cards.flatMap((x) => x.total ?? []);
+  // A model larger than the card it was tested on ran there with only a part of it: that part is the room it needs for that speed.
+  const home = cards.find((x) => x.label === c.card);
+  const need = Math.min(size * 1.1 + GiB, (home ? home.total : totals.length ? Math.max(...totals) : undefined) ?? Infinity);
+  const share = (room: number) => (room >= need * 0.95 ? 1 : Math.max(0, room) / need);
+  const speed = (card: string): SpeedOn => {
+    const there = card === c.card ? { tps: wrote, read: c.read } : c.speeds?.[card];
+    const [a, b] = [scale[c.card ?? ''], scale[card]];
+    const tps = there?.tps ?? (a && b ? (wrote * b.tps) / a.tps : wrote);
+    const faster = a?.read && b?.read ? b.read / a.read : tps / wrote;
+    // No bigger model reads faster than the small one of the scale did there.
+    const read = there?.read ?? (c.read && Math.min(c.read * faster, card === c.card ? Infinity : (b?.read ?? Infinity)));
+    return { tps, ...(read && { read }) };
+  };
+  const cpu = (from: SpeedOn): SpeedOn => (c.card === 'CPU' || c.speeds?.CPU || (scale.CPU && scale[c.card ?? '']) ? speed('CPU') : { tps: from.tps / CPU_SLOWER, read: (from.read ?? from.tps * READ_FASTER) / CPU_SLOWER });
+  const place = (x: CardNow, room: number) => {
+    const part = share(room);
+    const fast = speed(x.label);
+    // The router puts nothing on a card that holds less than half of it.
+    if (part < 0.5) return { card: 'CPU', ...cpu(fast) };
+    if (part === 1) return { card: x.label, ...fast };
+    const slow = cpu(fast);
+    const mix = (f: number, s: number) => 1 / (part / f + (1 - part) / s);
+    return { card: `${x.label} + CPU`, tps: mix(fast.tps, slow.tps), ...(fast.read && slow.read && { read: mix(fast.read, slow.read) }) };
+  };
+  const most = (room: (x: CardNow) => number) => cards.reduce((a, x) => (room(x) > room(a) ? x : a));
+  const now = (x: CardNow) => x.free ?? x.total ?? Infinity;
+  const empty = (x: CardNow) => Math.max(x.total ?? 0, now(x));
+  const full = cards.filter((x) => share(now(x)) === 1);
+  const best = cards.find((x) => share(empty(x)) === 1) ?? most(empty);
+  const to = on ?? full.find((x) => !x.busy) ?? full[0] ?? most(now);
+  const at = on ? { card: on.label, ...speed(on.label) } : place(to, now(to));
+  const free = place(best, empty(best));
+  const pushes = !on && !!to.busy && at.card !== 'CPU' && share(now(to) - to.models.reduce((n, m) => n + m.bytes, 0)) < Math.min(1, share(now(to)));
+  const taken = pushes ? to : best !== to && !on && (best.busy || share(now(best)) < 1) ? best : at.card !== free.card && !on ? to : undefined;
+  const loadMs = realLoad(c.loadMs, size);
+  return { ...c, ...at, read: at.read, loadMs, ...(on && { loaded: true }), ...(pushes && { waitMs: BUSY_WAIT_MS }), ...(taken && { busy: taken.label }), idle: { tps: free.tps, read: free.read, loadMs } };
+}
+
+/** Load, read and write, in milliseconds. */
+const taskMs = (c: Pick<Candidate, 'tps' | 'read' | 'loadMs' | 'loaded'>, read: number, write: number) => {
+  const tps = c.tps || UNKNOWN_TPS;
+  return (c.loaded ? 0 : (c.loadMs ?? 0)) + (read / (c.read || tps * READ_FASTER) + write / tps) * 1000;
+};
+
+/** Every candidate with its numbers at this level, best first. `readTokens`: what this turn really has to read, when that is more than usual. */
+export function rowsFor(work: WorkKind, level: PickLevel, list: readonly Candidate[], readTokens = 0): Row[] {
+  const { tokens, reads } = WORKS[work];
+  const task = (c: Parameters<typeof taskMs>[0]) => taskMs(c, Math.max(reads[level], readTokens), tokens[level]);
   const rows = list.map((c): Row => {
     const f = levelFacts(c.cases, level);
     const known = f.asked > 0 && f.done === f.asked;
@@ -209,7 +318,11 @@ export function rowsFor(work: WorkKind, level: PickLevel, list: readonly Candida
       ...(c.real && { real: c.real }),
       ...(c.at && { at: c.at }),
       ...(c.tools && { tools: c.tools }),
-      ms: (c.loaded ? 0 : (c.loadMs ?? 0)) + (WORKS[work].tokens[level] / (c.tps || UNKNOWN_TPS)) * 1000,
+      ...(c.card && { card: c.card }),
+      ...(c.waitMs && { waitMs: c.waitMs }),
+      ...(c.busy && { busy: c.busy }),
+      ms: (c.waitMs ?? 0) + task(c),
+      idleMs: task({ ...c, ...c.idle }),
     };
   });
   return rows.sort((a, b) => Number(isOut(a)) - Number(isOut(b)) || Number(b.known) - Number(a.known) || (b.sure ?? -1) - (a.sure ?? -1) || a.ms - b.ms);
@@ -225,10 +338,12 @@ export function equalTo(top: Row, rows: readonly Row[]): Row[] {
   const harder = Math.max(0, ...same.map((r) => r.harder ?? 0));
   return same.filter((r) => r.harder === undefined || harder - r.harder <= HARDER_POINTS);
 }
-/** A speed nobody measured is no proof that it is too slow. */
-const inTimeOf = (r: Row, maxMs?: number) => !maxMs || !r.tps || r.ms <= maxMs;
+/** A speed nobody measured is no proof that it is too slow; a card in use for a moment is none either. */
+const inTimeOf = (r: Row, maxMs?: number) => !maxMs || !r.tps || r.ms - (r.waitMs ?? 0) <= maxMs;
 const fastest = (rows: readonly Row[]) => [...rows].sort((a, b) => a.ms - b.ms || (b.sure ?? 0) - (a.sure ?? 0))[0];
-const speed = (r: Row) => (r.tps ? `${r.tps < 10 ? Math.round(r.tps * 10) / 10 : Math.round(r.tps)} tokens/s` : 'speed not measured');
+export const speedText = (r: Row) => `${r.tps ? `${r.tps < 10 ? Math.round(r.tps * 10) / 10 : Math.round(r.tps)} tokens/s` : 'speed not measured'}${r.card ? ` on the ${r.card}` : ''}`;
+/** R348: why it is not the usual one, or not as fast. */
+export const busyText = (busy: string, r: Row) => (r.card?.startsWith(busy) ? 'busy now' : `the ${busy} is busy`);
 const jobs = (r: Row, level: PickLevel) => `${r.right} of ${r.asked} ${level} jobs right${r.pct !== undefined && Math.abs(r.pct - (100 * r.right) / Math.max(1, r.asked)) >= SAME_POINTS ? ` (${r.pct}% of the measures)` : ''}`;
 /** How well it does at a lower level, for a model that is not known at this one. */
 const easier = (c: Candidate, level: PickLevel): { level: PickLevel; pct: number } | undefined => {
@@ -249,6 +364,8 @@ export interface PickOptions {
   maxMs?: number;
   /** Context this task needs, when it is more than usual. */
   ctx?: number;
+  /** R348: tokens this turn has to read, when it is more than usual. */
+  readTokens?: number;
 }
 /** The best model for this work at this level; undefined = nobody can be named (no test says anything). */
 export function pickModel(work: WorkKind, level: PickLevel, list: readonly Candidate[], o: PickOptions = {}): WorkBest | undefined {
@@ -262,7 +379,7 @@ export function pickModel(work: WorkKind, level: PickLevel, list: readonly Candi
 function pickAble(work: WorkKind, level: PickLevel, list: readonly Candidate[], o: PickOptions): WorkBest | undefined {
   const need = Math.max(o.ctx ?? 0, 0);
   const fit = list.filter((c) => !c.ctx || c.ctx >= need);
-  const rows = rowsFor(work, level, fit);
+  const rows = rowsFor(work, level, fit, o.readTokens);
   const known = rows.filter((r) => r.known);
   const good = known.filter((r) => r.score! >= GOOD_ENOUGH);
   const inTime = (r: Row) => inTimeOf(r, o.maxMs);
@@ -275,7 +392,7 @@ function pickAble(work: WorkKind, level: PickLevel, list: readonly Candidate[], 
     why,
     row,
     ...(note && { note }),
-    ...(offer && { offer: { id: offer.id, why: `${pickName(offer.id)} is better (${jobs(offer, level)}) but needs about ${Math.round(offer.ms / 60_000)} min for it (${speed(offer)})` } }),
+    ...(offer && { offer: { id: offer.id, why: `${pickName(offer.id)} is better (${jobs(offer, level)}) but needs about ${Math.round(offer.ms / 60_000)} min for it (${speedText(offer)})` } }),
   });
   const can = good.filter(inTime);
   if (can.length) {
@@ -283,14 +400,17 @@ function pickAble(work: WorkKind, level: PickLevel, list: readonly Candidate[], 
     const row = fastest(same);
     // Slower than the time there is, and clearly better: not taken, but said.
     const slow = good.find((r) => !inTime(r) && !equalTo(r, [row]).length);
-    const best = made(row, `${pickName(row.id)} for this ${level} ${noun}: ${jobs(row, level)}, ${speed(row)}`, undefined, slow);
+    // With every card free: would another one do it, or this one somewhere else?
+    const idle = [...same].sort((a, b) => a.idleMs - b.idleMs)[0];
+    const busy = row.busy ?? (idle.id !== row.id ? idle.busy : undefined);
+    const best = made(row, `${pickName(row.id)} for this ${level} ${noun}: ${jobs(row, level)}, ${speedText(row)}${busy ? ` (${busyText(busy, row)})` : ''}`, undefined, slow);
     const slower = same.filter((r) => r.ms >= row.ms * 2).sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
     // R318: not as good by the test, but good, and much faster. Real work decides: tried first, then taken, or left alone.
     const quick = fastest(can.filter((r) => !same.includes(r) && r.score! >= TRY_SCORE && r.ms * TRY_FASTER <= row.ms && !provedWorse(r.real)));
     if (quick && provedGood(quick.real))
-      return { ...made(quick, `${pickName(quick.id)} for this ${level} ${noun}: as good as ${pickName(row.id)} in ${quick.real!.good} measured jobs, ${speed(quick)}`), slower: row, learned: true };
+      return { ...made(quick, `${pickName(quick.id)} for this ${level} ${noun}: as good as ${pickName(row.id)} in ${quick.real!.good} measured jobs, ${speedText(quick)}`), slower: row, learned: true };
     const both = quick && (!o.maxMs || quick.ms + row.ms <= o.maxMs);
-    return { ...best, ...(slower && { slower }), ...(both && { tryFirst: quick }) };
+    return { ...best, ...(busy && { busy }), ...(slower && { slower }), ...(both && { tryFirst: quick }) };
   }
   // Nobody known is good enough: the present choice when nobody measured it, else the best there is. It is always said.
   const asked = known.length ? `no model that was tested is good enough at ${level} ${WORKS[work].label}` : `no model has a complete ${level} score for ${WORKS[work].label}`;
@@ -323,17 +443,17 @@ export function pickPair(level: PickLevel, builders: readonly Candidate[], check
   const check = pickModel('check3d', level, checkers, { ...rest, current: undefined });
   if (!build?.known || !check?.known || build.learned || (build.row.score ?? 0) < GOOD_ENOUGH || (check.row.score ?? 0) < GOOD_ENOUGH) return { build, check };
   const group = (work: 'build3d' | 'check3d', list: readonly Candidate[]) => {
-    const rows = rowsFor(work, level, list).filter((r) => r.known && r.score! >= GOOD_ENOUGH && inTimeOf(r, o.maxMs) && (!r.ctx || r.ctx >= (o.ctx ?? 0)));
+    const rows = rowsFor(work, level, list, o.readTokens).filter((r) => r.known && r.score! >= GOOD_ENOUGH && inTimeOf(r, o.maxMs) && (!r.ctx || r.ctx >= (o.ctx ?? 0)));
     return equalTo(rows[0], rows);
   };
   let best: { b: Row; c: Row; ms: number } | undefined;
   for (const b of group('build3d', builders))
     for (const c of group('check3d', checkers)) {
       const swap = b.id === c.id || together?.(b.id, c.id) ? 0 : (TURNS[level] - 1) * ((b.loadMs ?? 0) + (c.loadMs ?? 0));
-      const ms = b.ms + c.ms - (b.id === c.id && !c.loaded ? (c.loadMs ?? 0) : 0) + swap;
+      const ms = b.ms + c.ms - (b.id === c.id && !c.loaded ? (c.loadMs ?? 0) + (c.waitMs ?? 0) : 0) + swap;
       if (!best || ms < best.ms) best = { b, c, ms };
     }
-  const as = (p: WorkBest, row: Row): WorkBest => (row.id === p.id ? p : { ...p, id: row.id, row, why: `${pickName(row.id)} for this ${level} ${WORKS[p.work].noun}: ${jobs(row, level)}, ${speed(row)}` });
+  const as = (p: WorkBest, row: Row): WorkBest => (row.id === p.id ? p : { ...p, id: row.id, row, busy: row.busy, why: `${pickName(row.id)} for this ${level} ${WORKS[p.work].noun}: ${jobs(row, level)}, ${speedText(row)}` });
   return best ? { build: as(build, best.b), check: as(check, best.c) } : { build, check };
 }
 
@@ -357,7 +477,7 @@ export function tableText(work: WorkKind, level: PickLevel, rows: readonly Row[]
       r.id,
       r.pct === undefined ? `not tested at ${level}` : `${r.pct}% at ${level}, ${r.right} right, ${r.done} of ${r.asked} jobs done${r.known ? '' : ' (not complete: does not count)'}`,
       ...(r.tools ? [r.tools.ok ? `tools ok (${r.tools.pct}%)` : `OUT for this work: ${r.tools.why}`] : []),
-      speed(r),
+      `${speedText(r)}${r.busy ? ` (${busyText(r.busy, r)})` : ''}`,
       r.loaded ? 'in the card now' : r.loadMs ? `loads in ${Math.round(r.loadMs / 1000)} s` : 'load time not measured',
       ...(r.ctx ? [`context ${Math.round(r.ctx / 1024)}K`] : []),
       ...(r.real ? [`real work: ${r.real.n} done, ${Math.round(r.real.avg)}% on average`] : []),
@@ -376,6 +496,10 @@ export interface PickResult {
   error?: string;
   tps: number | null;
   loadMs: number | null;
+  readTps?: number;
+  sizeBytes?: number;
+  ranOn?: { kind: string; label: string };
+  speeds?: Record<string, SpeedOn>;
   scores: Partial<Record<string, { cases?: readonly PickCase[] }>>;
 }
 /** Real work of the chats: model → work → level. */
@@ -388,19 +512,24 @@ export const BUILDER_3D = 'ollama/qwen3.6:35b-a3b-coding';
 /** May the app choose this model for this work by itself? Never one with content limits, never a desk model. */
 export const mayPick = (work: WorkKind, id: string) => (isOpenName(id) || (work === 'build3d' && id === BUILDER_3D)) && !/-desk(?:[-:]|$)/i.test(id);
 
+/** R348: the speeds of a result, and the card they are of ("Tesla T4 + CPU" = the T4 with the part that fits). */
+export function speedFacts(r: PickResult): Pick<Candidate, 'tps' | 'loadMs' | 'read' | 'card' | 'speeds' | 'size'> {
+  const card = r.ranOn && /^(gpu|mixed|cpu)$/.test(r.ranOn.kind) ? r.ranOn.label.replace(/ \+ CPU\b.*| \(.*/, '') : undefined;
+  return { tps: r.tps, loadMs: realLoad(r.loadMs, r.sizeBytes) ?? null, ...(r.readTps && { read: r.readTps }), ...(card && { card }), ...(r.speeds && { speeds: r.speeds }), ...(r.sizeBytes && { size: r.sizeBytes }) };
+}
 /** Results of the new test as candidates for one kind of work. A test counts the moment it is stored. */
 export function candidatesOf(work: WorkKind, level: PickLevel, results: Iterable<PickResult>, real: RealScores = {}): Candidate[] {
   return [...results]
     .filter((r) => r.v === 2 && mayPick(work, r.model))
     .map((r) => {
       const done = real[r.model]?.[work]?.[level];
-      return { id: r.model, cases: WORKS[work].benches.flatMap((b) => r.scores[b]?.cases ?? []), tps: r.tps, loadMs: r.loadMs, ...(r.at && { at: r.at }), ...(done && { real: done }), ...(WORKS[work].tools && { tools: toolsFact(r.scores.tools?.cases, level) }) };
+      return { id: r.model, cases: WORKS[work].benches.flatMap((b) => r.scores[b]?.cases ?? []), ...speedFacts(r), ...(r.at && { at: r.at }), ...(done && { real: done }), ...(WORKS[work].tools && { tools: toolsFact(r.scores.tools?.cases, level) }) };
     });
 }
 /** How long the whole task may take in a chat. */
 export const WORK_MAX_MS: Record<WorkKind, number> = { build3d: 60 * 60_000, check3d: 15 * 60_000, code: 45 * 60_000, pictures: 10 * 60_000, tools: 20 * 60_000, agent: 45 * 60_000, planning: 45_000, chat: 10 * 60_000, long: 15 * 60_000, vision: 5 * 60_000 };
 /** The pick as the chat makes it, and the page shows it. */
-export const pickWork = (work: WorkKind, level: PickLevel, list: readonly Candidate[], current?: string): WorkBest | undefined => pickModel(work, level, list, { ...(current && { current }), maxMs: WORK_MAX_MS[work], ctx: WORKS[work].ctx });
+export const pickWork = (work: WorkKind, level: PickLevel, list: readonly Candidate[], current?: string, readTokens?: number): WorkBest | undefined => pickModel(work, level, list, { ...(current && { current }), ...(readTokens && { readTokens }), maxMs: WORK_MAX_MS[work], ctx: WORKS[work].ctx });
 /** The jobs of the agent test are real work with tools. */
 export function withAgentJobs(real: RealScores, agents: Record<string, { asked: number; pct: number }>, level: PickLevel): RealScores {
   const out = { ...real };

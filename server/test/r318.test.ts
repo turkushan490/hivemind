@@ -36,14 +36,14 @@ describe('R318: score, speed and the tools gate', () => {
 });
 
 describe('R318: unsure, tried, learned', () => {
-  const slow = m('slow', 100, 1);
+  const slow = m('slow', 100, 1, { read: 1000 });
   const fast = (x: Partial<Candidate> = {}) => m('fast', 80, 300, x);
   it('100% at 1 token/s against 80% at 300: the fast one is tried first; not under 75%, not beyond the time', () => {
     const p = pickWork('code', 'easy', [slow, fast()])!;
     expect(p).toMatchObject({ id: slow.id, tryFirst: { id: 'o/fast-uncensored' } });
     expect(tryLine(p)).toMatch(/^🏅 Trying fast-uncensored first for easy coding: 80%, 300 tokens\/s \(slow-uncensored has 100% but is \d+x slower\)/);
     expect(pickModel('code', 'easy', [slow, m('poor', 70, 300)])!.tryFirst).toBeUndefined();
-    expect(pickModel('code', 'easy', [slow, fast()], { maxMs: 2_002_000 })!.tryFirst).toBeUndefined();
+    expect(pickModel('code', 'easy', [slow, fast()], { maxMs: 2_012_000 })!.tryFirst).toBeUndefined();
     expect(pickModel('code', 'easy', [m('slow', 100, 100), fast()])!.tryFirst).toBeUndefined();
   });
   it('three times as good: taken directly; three times clearly worse: left alone', () => {

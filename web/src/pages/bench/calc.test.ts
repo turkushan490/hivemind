@@ -164,7 +164,7 @@ describe('Model test page calculations', () => {
     const rows = groupRows([res('o/slow-uncensored', 9, [c('easy', true), ...six(7)]), res('o/fast-uncensored', 50, [c('easy', true), ...six(7)]), res('o/half-uncensored', 90, [c('easy', true), c('hard', false, true)]), res('o/closed', 200, [c('easy', true), ...six(8)])]);
     const at = (l: 'easy' | 'hard') => bestWork(rows, l).find((b) => b.work === 'code')!.pick;
     expect(at('hard')?.id).toBe('o/fast-uncensored');
-    expect(at('hard')?.why).toBe('fast-uncensored for this hard coding job: 7 of 8 hard jobs right, 50 tokens/s');
+    expect(at('hard')?.why).toBe('fast-uncensored for this hard coding job: 7 of 8 hard jobs right, 50 tokens/s on the RTX 3080');
     expect(at('easy')?.id).toBe('o/half-uncensored');
     expect(bestWork(rows, 'hard').find((b) => b.work === 'build3d')!.pick).toBeUndefined();
     // R318: 100% for code, but no hand for tools: out, with the reason.

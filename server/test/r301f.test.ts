@@ -39,7 +39,7 @@ describe('R301 F2: quality first, then speed, at the level of the task', () => {
   it('better but too slow for the time there is: named and offered, not taken', () => {
     const p = pickModel('build3d', 'hard', [m('best', measured('hard', 95), 2), m('ok', measured('hard', 60), 50)], { maxMs: 3_600_000 })!;
     expect(p.id).toBe('o/ok-uncensored');
-    expect(p.offer).toMatchObject({ id: 'o/best-uncensored', why: expect.stringMatching(/is better .* but needs about 250 min/) });
+    expect(p.offer).toMatchObject({ id: 'o/best-uncensored', why: expect.stringMatching(/is better .* but needs about 275 min/) });
   });
   it('no score at this level is said, then the present choice; never 100', () => {
     const a = m('a', jobs('normal', 4, 4));

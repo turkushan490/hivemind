@@ -15,8 +15,8 @@ import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from
 import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
-import type { AgentScore, Candidate, CanvasGraph, Chat, ChatAttachment, PickCase, PickLevel, WorkBest, WorkKind } from '@hivemind/shared';
-import { AGENT_MIN, agentScores, CHAT_FILE_TEXT_MAX, mayPick, pickPair, pickRole, rowsFor, seesPictures, toolsFact, withAgentJobs, WORK_MAX_MS, WORKS as WORK_INFO } from '@hivemind/shared';
+import type { AgentScore, Candidate, CardNow, CanvasGraph, Chat, ChatAttachment, PickCase, PickLevel, WorkBest, WorkKind } from '@hivemind/shared';
+import { AGENT_MIN, agentScores, CHAT_FILE_TEXT_MAX, equalTo, GOOD_ENOUGH, isOut, mayPick, pickPair, pickRole, rowsFor, seat, seesPictures, speedFacts, toolsFact, withAgentJobs, WORK_MAX_MS, WORKS as WORK_INFO } from '@hivemind/shared';
 import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
 import { EVAL_USER } from './evalUser.js';
 import { isCloudName, isTestUser } from '../services/testUserId.js';
@@ -56,7 +56,7 @@ import type { AgentTool, ChatAgentDeps, CheckerTurn, Picture, TurnContext, Workf
 import { getChatModelSettings, isOpenModel } from './chatModelSettings.js';
 import { avoided, chooseRated, failedOn, tallies } from './modelSheets.js';
 import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
-import { byModel, getBench, type BenchResult } from './modelBench.js';
+import { benchCards, byModel, getBench, type BenchResult } from './modelBench.js';
 import { hardPct, trusted, trustedScore } from './benchScore.js';
 import { agentBestOn, getAgentRuns } from './agentScores.js';
 import { baseUrlOf, comfyQueue, comfyQueueWhy, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
@@ -972,13 +972,51 @@ interface WorkAsk {
   not?: readonly string[];
   /** Pictures go along: only models that can see. */
   sees?: boolean;
+  /** R348: tokens this turn has to read. */
+  readTokens?: number;
+}
+/** R348: the memory of each card by its UUID (nvidia-smi, every 10 minutes); empty when the cards are on another machine. */
+let cardTotals: { at: number; of: Promise<Map<string, number>> } | undefined;
+function totalOf(): Promise<Map<string, number>> {
+  if (!cardTotals || Date.now() - cardTotals.at > 600_000)
+    cardTotals = { at: Date.now(), of: import('../engines/localEngine.js').then(async (m) => new Map([...((await m.smiOutput()) ?? '').matchAll(/(GPU-[\w-]+)\s*,\s*(\d+)/g)].map((x) => [x[1].toLowerCase(), Number(x[2]) * 1024 ** 2] as [string, number]))).catch(() => new Map()) };
+  return cardTotals.of;
+}
+/** Is ComfyUI making something now, and on which card? A picture grows into all of that card (see freeLane). */
+async function comfyCardBusy(user: User): Promise<string | undefined> {
+  const id = getChatModelSettings(user.id).images.providerId;
+  const name = await comfyGpuName(user).catch(() => undefined);
+  if (!id || !name) return undefined;
+  const p = await resolverFor(user)(id).catch(() => undefined);
+  const late = new Promise<boolean>((r) => setTimeout(r, 2000, false).unref());
+  return (await Promise.race([p?.adapter.busy?.().catch(() => false), late])) ? name : undefined;
+}
+/** R348: the cards of this server as they are now, as `seat` wants them. */
+async function cardsNow(user: User, provider: ResolvedProvider, comfy: Promise<string | undefined>): Promise<CardNow[]> {
+  const routes = (provider.baseUrl ? ((await routerStatus(provider.baseUrl, 5000).catch(() => null))?.routes ?? []) : []).filter((r) => !r.cpu);
+  if (!routes.length) return [];
+  const [totals, drawing] = await Promise.all([totalOf(), comfy]);
+  return routes.map((r): CardNow => {
+    const label = gpuLabel(r.name);
+    const total = totals.get(r.uuid?.toLowerCase() ?? '');
+    const taken = !!drawing && label.split(' + ').some((l) => drawing.includes(l));
+    return { label, busy: r.busy, models: r.models.map((m) => ({ id: modelKey(m.model), bytes: m.vramBytes })), ...(total && { total }), ...(taken ? { free: 0 } : r.freeBytes !== undefined && { free: r.freeBytes }) };
+  });
+}
+/** A candidate with the card it gets now. */
+function seatNow(c: Candidate, model: string, cards: CardNow[], sizeBytes?: number): Candidate {
+  const scale = Object.fromEntries((benchCards()?.cards ?? []).map((x) => [x.label, x]));
+  const size = sizeBytes ?? c.size;
+  return { ...seat({ ...c, id: modelKey(model), ...(size && { size }) }, cards, scale), id: c.id };
 }
 /** The tested models that may do this work: installed, allowed for this user, without content limits, and fitting a card. */
 async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: WorkAsk): Promise<{ list: Candidate[]; together: (a: string, b: string) => boolean }> {
   const real = work === 'tools' || work === 'agent' ? withAgentJobs(realScores(), agentScores(getAgentRuns()), level) : realScores();
   const list = candidatesOf(work, level, byModel(getBench().results).values(), real).filter((c) => !o.not?.includes(c.id));
   if (o.current && mayPick(work, o.current) && !o.not?.includes(o.current) && !list.some((c) => c.id === o.current)) list.push({ id: o.current, ...(WORK_INFO[work].tools && { tools: toolsFact(undefined, level) }) });
-  const resolve = resolverFor(need(ownerId));
+  const user = need(ownerId);
+  const resolve = resolverFor(user);
+  const comfy = comfyCardBusy(user).catch(() => undefined);
   const sizes = new Map<string, number>();
   let single: number[] = [];
   const seen = await Promise.all(
@@ -999,7 +1037,7 @@ async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: Wor
       // the best builder fell off the list whenever another model was on the card, and a hard figure went to a 14% model.
       if (!c.tps && c.id !== o.current && !loaded && bytes && rooms.length && bytes > Math.max(...rooms)) return undefined;
       const noTools = !!c.tools && (mi?.tools === false || NO_TOOLS.has(c.id));
-      return { ...c, ...(noTools && { tools: toolsFact(undefined, level, false) }), ...(loaded && { loaded }), ...(mi?.contextLength && { ctx: mi.contextLength }) };
+      return { ...seatNow(c, split.model, await cardsNow(user, provider, comfy), mi?.sizeBytes), ...(noTools && { tools: toolsFact(undefined, level, false) }), ...(mi?.contextLength && { ctx: mi.contextLength }) };
     }),
   );
   // Both stay in when each has a card of its own.
@@ -1008,7 +1046,7 @@ async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: Wor
 }
 /** R301 F: the best tested model for one kind of work at the level of the task (packages/shared pickModel.ts). */
 export async function bestForWork(ownerId: string, work: WorkKind, level: PickLevel, o: WorkAsk = {}): Promise<WorkChoice> {
-  return choose(work, level, (await fitting(ownerId, work, level, o)).list, o.current);
+  return choose(work, level, (await fitting(ownerId, work, level, o)).list, o.current, o.readTokens);
 }
 /** R318: who does a small role next to the main work (plan, check, look at pictures, help): packages/shared pickRole. */
 export async function roleModel(ownerId: string, work: WorkKind, level: PickLevel, current: string, not?: readonly string[]): Promise<WorkBest | undefined> {
@@ -1016,7 +1054,13 @@ export async function roleModel(ownerId: string, work: WorkKind, level: PickLeve
   const { list } = await fitting(ownerId, work, level, { ...(not && { not }), ...(work === 'vision' && { sees: true }) });
   // The present one counts with its own test, also when the app would never choose it by itself.
   const mine = byModel(getBench().results).get(current);
-  if (!list.some((c) => c.id === current)) list.push({ id: current, ...(mine?.v === 2 && { cases: WORK_INFO[work].benches.flatMap((b) => (mine.scores as Partial<Record<string, { cases?: PickCase[] }>>)[b]?.cases ?? []), tps: mine.tps, loadMs: mine.loadMs }) });
+  if (!list.some((c) => c.id === current)) {
+    const c: Candidate = { id: current, ...(mine?.v === 2 && { cases: WORK_INFO[work].benches.flatMap((b) => (mine.scores as Partial<Record<string, { cases?: PickCase[] }>>)[b]?.cases ?? []), ...speedFacts(mine) }) };
+    const split = splitModelId(current);
+    const user = need(ownerId);
+    const provider = split && (await resolverFor(user)(split.providerId).catch(() => undefined));
+    list.push(split && provider ? seatNow(c, split.model, await cardsNow(user, provider, comfyCardBusy(user).catch(() => undefined))) : c);
+  }
   return pickRole(work, level, list, current, WORK_MAX_MS[work]);
 }
 /** R318: a small model may drive the steps only when it passes the tools gate at this level. */
@@ -1047,7 +1091,17 @@ async function pick3d(ownerId: string, work: 'build' | 'look', current?: string,
   return pair.build && { model: pair.build.id, why: pair.build.why, choice: { pick: pair.build, rows: rowsFor('build3d', level, b.list) }, ...(pair.check?.known && { check: pair.check }) };
 }
 
-async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools = false, o: { work?: WorkKind; level?: PickLevel; sees?: boolean } = {}): Promise<WorkPick | undefined> {
+/**
+ * R348: a picture goes along. A model that cannot see may do the work after another one looked at the picture (chatAgent does
+ * that by itself), but only when it is clearly better or done at least twice as soon, both loads and the look counted.
+ */
+export function readerPays(seeing: WorkBest | undefined, blind: WorkBest | undefined, eyes: WorkBest | undefined): boolean {
+  const good = (p?: WorkBest): p is WorkBest => !!p?.known && !isOut(p.row) && (p.row.score ?? 0) >= GOOD_ENOUGH;
+  if (!good(blind) || !good(eyes) || blind.id === seeing?.id) return false;
+  return !good(seeing) || !equalTo(blind.row, [seeing.row]).length || seeing.row.ms >= 2 * (blind.row.ms + eyes.row.ms);
+}
+
+async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools = false, o: { work?: WorkKind; level?: PickLevel; sees?: boolean; readTokens?: number } = {}): Promise<WorkPick | undefined> {
   const bench = byModel(getBench().results);
   const resolve = resolverFor(need(ownerId));
   const info = async (id: string) => {
@@ -1073,7 +1127,13 @@ async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string,
   const agents = tools ? agentScores(getAgentRuns()) : {};
   // R301 F: the best tested model for exactly this kind of work, at the level of the task ("Use the best one", on by itself).
   if (o.work && agentBestOn(ownerId)) {
-    const choice = await bestForWork(ownerId, o.work, o.level ?? 'normal', { current, ...(o.sees && { sees: true }) });
+    const level = o.level ?? 'normal';
+    const ask: WorkAsk = { current, ...(o.readTokens && { readTokens: o.readTokens }) };
+    let choice = await bestForWork(ownerId, o.work, level, { ...ask, ...(o.sees && { sees: true }) });
+    if (o.sees && o.work !== 'vision') {
+      const [blind, eyes] = await Promise.all([bestForWork(ownerId, o.work, level, ask), bestForWork(ownerId, 'vision', 'normal', { sees: true })]);
+      if (readerPays(choice.pick, blind.pick, eyes.pick)) choice = blind;
+    }
     // Not tested at this level: the present choice stays, and that is said.
     if (choice.pick) base = { model: choice.pick.known ? choice.pick.id : current, why: choice.pick.why, choice };
   }

@@ -296,7 +296,7 @@ export interface ChatAgentDeps {
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
   /** R120/R126: another model for this work than the one from Settings: a better Model test, or the user's own ratings (Auto only). */
   /** R303 `tools`: this turn is work with tools, so the agent test's score counts before the general rating. */
-  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools?: boolean, o?: { work?: WorkKind; level?: ChatLevel; sees?: boolean }): Promise<WorkPick | undefined>;
+  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools?: boolean, o?: { work?: WorkKind; level?: ChatLevel; sees?: boolean; readTokens?: number }): Promise<WorkPick | undefined>;
   /** R303/R301 F: the best tested model for 3D work of this level (write the shape, or look at the result). */
   pick3d?(ownerId: string, work: 'build' | 'look', current?: string, o?: { level?: ChatLevel; not?: readonly string[]; sees?: boolean }): Promise<WorkPick | undefined>;
   /** R301 F: the scores of every model for a kind of work at one level, and the pick (tool best_model_for). */
@@ -3858,6 +3858,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         ...(turn3d ? {} : { work: kind }),
         level: kind === 'long' ? (readTokens > 16_384 ? 'hard' : 'normal') : level,
         ...(input.message.images?.length && { sees: true }),
+        // R348: with what was said before: that is read too.
+        readTokens: Math.round(readTokens) + historyTokens(agentHistory(input.history)),
       }).catch(() => undefined);
       if (bp?.choice && !talk) choice = { work: bp.choice.pick!.work, level, c: bp.choice };
       // A plain answer says it only when another model takes it.

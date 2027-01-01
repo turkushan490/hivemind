@@ -37,7 +37,12 @@ export interface FitResult {
   /** "iPhone 16 71.6 x 7.8: slot is 12.0 deep, 90.0 wide; back support reaches 40 % of its height: fits". */
   line: string;
   faults: FitFault[];
+  /** R331: how far up the back support reaches, in % of the height of the thing (only when it leans). */
+  back?: number;
 }
+
+/** R331: a repair that measures worse than the version that stands: more faults, or as many and the thing is held much lower. */
+export const worseFit = (was: { faults: number; back?: number }, now: { faults: number; back?: number }) => now.faults > was.faults || (now.faults === was.faults && was.back !== undefined && (now.back ?? 0) < was.back - 20);
 
 /** Play on every side of what goes in. */
 export const PLAY = 0.5;
@@ -706,7 +711,8 @@ export function checkFit(mesh: Float32Array | undefined, ask: FitAsk, boxes: rea
   if (b.f.runs[2]) at[2] = 0;
   const cross = ask.size.filter((v, k) => v > 0 && (k < 2 || b.f.runs[0] || b.f.runs[1])).map(n0).join(' x ');
   const line = `${ask.name} ${cross}${b.seats.length > 1 ? ` (${b.seats.length} places)` : ''}: ${b.facts.join('; ')}: ${faults.length ? 'NOT RIGHT' : 'fits'}${b.moved && !faults.length && places.length ? ` (its place is ${point(at)}, not where you put it)` : ''}`;
-  return { name: ask.name, size: ask.size, ok: !faults.length, at, tilt: b.f.tilt, line, faults };
+  const back = /back support reaches (\d+) %/.exec(b.facts.join('; '))?.[1];
+  return { name: ask.name, size: ask.size, ok: !faults.length, at, tilt: b.f.tilt, line, faults, ...(back && { back: Number(back) }) };
 }
 
 /** The triangles without the objects of their own (a lid drawn above its box is not in the way). */

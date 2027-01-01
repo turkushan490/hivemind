@@ -8284,9 +8284,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           factChecks++;
           yield { type: 'status', text: 'Checking the facts against the pages…' };
           let bad: BadFact[] = [];
+          const good: string[] = [];
           try {
             bad = await checkFacts(
-              { question: workText, answer: stepText, pages: pageSaid, sums: sumSaid, exact: !!plan.exact || /\b(?:how many|hoeveel|count|tel)\b/i.test(workText), chat: [...turnHistory.filter((m) => m.role !== 'assistant').map((m) => m.text), earlierNote].flatMap((t) => t.split(/\n+/)) },
+              { good, question: workText, answer: stepText, pages: pageSaid, sums: sumSaid, exact: !!plan.exact || /\b(?:how many|hoeveel|count|tel)\b/i.test(workText), chat: [...turnHistory.filter((m) => m.role !== 'assistant').map((m) => m.text), earlierNote].flatMap((t) => t.split(/\n+/)) },
               (system, user, json, maxTokens) => collect(deps, ownerId, model, { model, json, think: false, temperature: 0, maxTokens, numCtx, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])),
             );
           } catch {
@@ -8298,6 +8299,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const wrongSum = bad.filter((b) => b.why === 'sum');
           const named = (l: BadFact[]) => l.map((b) => b.fact).join(' · ');
           const sumSay = wrongSum.length ? `\n${sumFault(wrongSum, sumSaid)}` : '';
+          // R331: who won was right, and was gone after the rewrite.
+          const keep = good.length ? `\nThese parts of your answer are right, keep every one of them: ${good.join(' · ').slice(0, 900)}` : '';
           const badNote = [unsaid.length && `No page says this: ${named(unsaid).slice(0, 300)}`, wrongSum.length && `Not what the calculator gave: ${named(wrongSum).slice(0, 300)}`].filter(Boolean).join(' — ');
           // R260: the first time it looks up exactly what had no source (the mayor was right, only never searched for).
           if (unsaid.length && factChecks < 2 && !answerNow && canLookUp() && roomForMore(step)) {
@@ -8318,7 +8321,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             convo = [
               ...convo,
               { role: 'assistant', content: stepText },
-              { role: 'user', content: !unsaid.length ? `${sumSay.trim()}\nWrite the whole answer again with the right numbers, and keep everything else as it was. Nothing about this check in the answer.` : `Fact check: none of the pages you read says this about what was asked:\n${unsaid.map((b) => `- ${b.fact}`).join('\n')}${sumSay}\nWrite the whole answer again without these; keep the other parts. For what was asked but no page says: say in one short sentence that you could not find it (a question can be about something that never happened). Start with the answer to the question, in the language of the question, short and plain. No headings like "what the pages say", nothing about pages, tools or this check. What the pages do show clearly (a list of models with the newest on top) you may say. No more searching. Never fill a gap from memory.` },
+              { role: 'user', content: !unsaid.length ? `${sumSay.trim()}\nWrite the whole answer again with the right numbers, and keep everything else as it was. Nothing about this check in the answer.` : `Fact check: none of the pages you read says this about what was asked:\n${unsaid.map((b) => `- ${b.fact}`).join('\n')}${sumSay}\nWrite the whole answer again without these; keep the other parts.${keep}\nFor what was asked but no page says: say in one short sentence that you could not find it (a question can be about something that never happened). Start with the answer to the question, in the language of the question, short and plain. No headings like "what the pages say", nothing about pages, tools or this check. What the pages do show clearly (a list of models with the newest on top) you may say. No more searching. Never fill a gap from memory.` },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
             if (unsaid.length) answerNow = !owes();

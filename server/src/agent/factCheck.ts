@@ -14,7 +14,7 @@ export const isSource = (tool: string) => !WORKED_OUT.has(tool) && (tool === 'ma
 
 export const FACT_LIST_SYSTEM = `You check an answer against the PAGES it was written from. This is step 1: no pages yet, only make two lists.
 "parts": every separate thing the QUESTION asks, at most 8. "ask" = that one thing as a short question that can be understood alone, with its names and years. "english" = the same in English ("" when it is English already). "kind": "look up" = a fact about the real world; "work out" = a sum, a count, days between dates, logic; "make" = something to write or think up (a text, an email, names, ideas, a file).
-"facts": the facts in the ANSWER that matter (who, what, when, a version, a price, a score, a number), at most 8, the "look up" parts first. "part" = the number of the part it answers (1 = the first). "fact" = one short sentence that can be understood alone, with its names and numbers exactly as the ANSWER has them, also when you think they are wrong. "english" = the same in English ("" when it is English already). Not where it was found (a source, a link). No facts from texts, names or files the ANSWER made itself, no advice, no opinions. A sentence that says something was NOT found or did NOT happen is not a fact.
+"facts": the facts in the ANSWER that matter (who, what, when, a version, a price, a score, a number), at most 8, the "look up" parts first. One thing per fact: "1-0 after extra time, goal by X in minute 106" is two facts (the score; the goal). "part" = the number of the part it answers (1 = the first). "fact" = one short sentence that can be understood alone, with its names and numbers exactly as the ANSWER has them, also when you think they are wrong. "english" = the same in English ("" when it is English already). Not where it was found (a source, a link). No facts from texts, names or files the ANSWER made itself, no advice, no opinions. A sentence that says something was NOT found or did NOT happen is not a fact.
 Reply with only JSON: {"parts":[{"ask":"","english":"","kind":"look up"}],"facts":[{"part":1,"fact":"","english":""}]}`;
 
 export const FACT_CHECK_SYSTEM = `You check an answer against the PAGES it was written from. This is step 2: find for every numbered FACT the one sentence (or table line) in the PAGES that says it. The FACTS can be wrong: do not trust them.
@@ -395,7 +395,8 @@ export const unbackedFacts = (raw: string, pages: string, opts: JudgeOpts = {}):
 
 /** The whole check: two small model calls at most, the rest is code. */
 export async function checkFacts(
-  o: { question: string; answer: string; pages: string; sums: string; exact?: boolean; chat?: string[] },
+  /** R331 `good`: filled with the facts that stood the check, so a rewrite does not lose them. */
+  o: { question: string; answer: string; pages: string; sums: string; exact?: boolean; chat?: string[]; good?: string[] },
   ask: (system: string, user: string, schema: Record<string, unknown>, maxTokens: number) => Promise<string>,
 ): Promise<BadFact[]> {
   const question = o.question.slice(0, 2000);
@@ -409,11 +410,13 @@ export async function checkFacts(
     if (sum === false) bad.push({ ...f, why: 'sum' });
     else if (sum === undefined) look.push(f);
   }
+  const stood = (out: AskedFact[]) => o.good?.push(...listed.filter((f) => f.kind !== 'make' && !NOT_FOUND.test(f.fact) && !out.some((b) => b.fact === f.fact)).map((f) => f.fact));
   if (!look.length || !pages.trim()) return bad;
   const parts = partsForFacts(pages, [...new Set(look.map((f) => f.ask ?? ''))].filter(Boolean), look.map((f) => f.english ?? f.fact));
   const facts = look.map((f, i) => `${i + 1}. ${f.fact}${f.english ? ` (${f.english})` : ''}\n   Its question: ${(f.ask ?? '').slice(0, 300)}`).join('\n');
   const raw = await ask(FACT_CHECK_SYSTEM, `FACTS:\n${facts}\n\nPAGES:\n${parts}`, FACTS_SCHEMA, 1600);
   const unsaid = judgeFacts(raw, pages, { facts: look, ...(o.exact && { sums: true }), ...(o.chat && { chat: o.chat }) });
+  stood([...bad, ...unsaid]);
   return [...bad, ...unsaid.map((f) => ({ ...f, why: 'page' as const }))];
 }
 

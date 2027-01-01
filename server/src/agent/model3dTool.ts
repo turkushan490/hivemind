@@ -33,7 +33,7 @@ import { compareTarget, lostParts as partsLost, lostText, type Seen3d, targetLin
 import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
 import { closedMesh, floatLines, jointed, modelPieces, separateIn } from './pieces3d.js';
 import { about3d, BY_CODE, hideHelpers, isHollow, middleHole, noHoles, sizedObject, withoutShell } from './talk3d.js';
-import { checkFit, type FitResult, withoutParts } from './fit3d.js';
+import { checkFit, type FitResult, withoutParts, worseFit } from './fit3d.js';
 import { askHolds, fitAsk, type Held3d, type HoldsArg, readHolds, sizeWords } from './holds3d.js';
 import { checkSizes, measureLabel, measurementsBlock, measurementsOf, sizeReport, type Measure } from './measurements.js';
 
@@ -781,7 +781,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   /** R289: how each thing sits in the model, asked for once; the best version by what code measures; tries with a fault. */
   let toldHolds = false;
   const sits = new Map<string, HoldsArg>();
-  let bestCode: { slug: string; version: number; faults: number; list: string[] } | undefined;
+  let bestCode: { slug: string; version: number; faults: number; list: string[]; back?: number } | undefined;
   const faulty = new Map<string, number>();
   let settled = '';
   let reopened = false;
@@ -1633,7 +1633,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         const l = partsLost(kept, like.seen, (p) => !gone.has(base3(p)));
         lost3 = l.map((x) => lostText(x, `the file on version ${x.version}`));
         lostFrom = l[0]?.version ?? 0;
-      } else if (figure && tris && lastShape && lastShape.parts.some((p) => !names.has(base3(p.name)))) {
+      // R331: a figure that now has joints stands differently and its claws belong to the limb: that is no lost claw.
+      } else if (figure && tris && lastShape && !((r.joints ?? []).filter((j) => j.ok).length > (was?.joints.length ?? 0)) && lastShape.parts.some((p) => !names.has(base3(p.name)))) {
         const self = compareTarget(lastShape.tris, lastShape.tris, lastShape.parts);
         const now = compareTarget(tris, lastShape.tris, parts3d);
         // An extra arm that was named as a fault may go.
@@ -1691,6 +1692,21 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               : noGain >= gainStop() && !o.keep
               ? `${gainStop()} rounds without improvement: STOP, do not call make_3d_model again; ${lastWords(keepV)}`
               : `Leave out or change only what broke it ("edit", change_of "${slug}"), or present version ${keepV}.`,
+          ].join('\n'),
+          failed: true,
+        };
+      }
+      if (!figure && !like && !o.marks && fits && bestNow && worseFit(bestNow, { faults: codeFaults.length, back: fits.back })) {
+        // R331: version 1 held the phone over 69% of its height, version 3 over 0%, and version 3 was the one on the card.
+        noGain++;
+        failedAfter = true;
+        round(slug, script, 'worse', `thrown back: ${fits.line}`);
+        return {
+          text: [
+            `Not kept: the ${fits.name} sits worse in it than in ${slug} version ${bestNow.version}. Measured: ${fits.line}.`,
+            ...fits.faults.map((f) => `- ${f.fix}`),
+            `Nothing was saved; ${slug} version ${bestNow.version} stands, and your next "edit" (change_of "${slug}") changes that one. Still wrong there: ${bestNow.list.join('; ')}.`,
+            noGain >= gainStop() && !o.keep ? `${gainStop()} rounds without improvement: STOP, do not call make_3d_model again; ${lastWords(bestNow.version)}` : 'Change only what is wrong there.',
           ].join('\n'),
           failed: true,
         };
@@ -1964,7 +1980,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         lookNote = lookNote.replace(/ STOP improving[^]*$/, '');
       }
       // R289: the best version stands; after three with a fault it is enough.
-      bestCode = { slug, version, faults: codeFaults.length, list: codeFaults };
+      bestCode = { slug, version, faults: codeFaults.length, list: codeFaults, back: fits?.back };
       const stopNote = open ? oneMoreFault(slug) : '';
       if (stopNote) {
         lookNote = looked ? `A vision model looked at the preview: "${looked}". What code measured counts more.` : '';

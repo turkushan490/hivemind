@@ -4427,6 +4427,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         think: false,
         temperature: 0.1,
         maxTokens: 800,
+        numCtx: 8192, // R352: four pictures did not fit in the default 4096
         messages: [
           { role: 'system', content: 'You look at pictures for an assistant and answer its question about them: concrete, short, honest (say when you cannot tell). Describe what you really see.' },
           { role: 'user', content: question.slice(0, 4000), images: images.map((data) => ({ data, ext: 'png' })) },

@@ -26,6 +26,9 @@ export function setComfyIdleFreeMin(n: number): void {
 
 /** Idle this long before a waiting chat model gets the card (between two pictures of one job is shorter). */
 export const WANTED_MS = 10_000;
+/** R336: in a series of pictures the next one comes: an answer would only jump to the card and lose it again. */
+const SERIES_MS = 75_000;
+const SERIES_WITHIN = 5 * 60_000;
 const TICK_MS = 5_000;
 
 /** A model is answering on a lower card, or only partly on the first card: the first card would make it faster. */
@@ -44,7 +47,7 @@ async function wantedOn(comfy: Row): Promise<boolean> {
 }
 type Row = { id: string; preset: string; base_url: string };
 
-const state = new Map<string, { idleSince: number; freed: boolean }>();
+const state = new Map<string, { idleSince: number; freed: boolean; busy?: boolean; starts: number[] }>();
 
 /** One check of every ComfyUI (exported for tests). */
 export async function comfyLeashTick(now = Date.now()): Promise<string[]> {
@@ -58,16 +61,19 @@ export async function comfyLeashTick(now = Date.now()): Promise<string[]> {
       const res = await fetch(`${base}/queue`, { signal: AbortSignal.timeout(8_000) });
       if (!res.ok) continue;
       const q = (await res.json()) as { queue_running?: unknown[]; queue_pending?: unknown[] };
-      const s = state.get(r.id) ?? { idleSince: now, freed: false };
+      const s = state.get(r.id) ?? { idleSince: now, freed: false, starts: [] };
       state.set(r.id, s);
       if ((q.queue_running?.length ?? 0) + (q.queue_pending?.length ?? 0) > 0) {
         s.idleSince = now;
         s.freed = false;
+        if (!s.busy) s.starts = [...s.starts.filter((t) => now - t < SERIES_WITHIN), now];
+        s.busy = true;
         continue;
       }
+      s.busy = false;
       if (s.freed) continue;
       const long = now - s.idleSince >= min * 60_000;
-      if (!long && (now - s.idleSince < WANTED_MS || !(await wantedOn(r)))) continue;
+      if (!long && (now - s.idleSince < (s.starts.filter((t) => now - t < SERIES_WITHIN).length > 1 ? SERIES_MS : WANTED_MS) || !(await wantedOn(r)))) continue;
       await fetch(`${base}/free`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

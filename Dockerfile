@@ -34,7 +34,7 @@ RUN sh /build.sh
 # ---- ollama-gpu-router: starts the Ollama inside HiveMind, one per card in the order you pick (AI providers → Ollama) ----
 # Ollama itself is not in the image: one click downloads it into /data/engines.
 FROM golang:1.24-alpine AS router
-ARG ROUTER_REF=d10d51163630585d75fa1d123d13e05733558c27
+ARG ROUTER_REF=30bf8b6952972ed689f6d421a841f546a6cc3f34
 WORKDIR /src
 RUN wget -qO- "https://github.com/turkushan490/ollama-gpu-router/archive/${ROUTER_REF}.tar.gz" | tar -xz --strip-components=1 \
  && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /ollama-gpu-router .

@@ -65,6 +65,18 @@ describe('ComfyUI on a leash', () => {
     expect(await leash.comfyLeashTick(t0 + 15_000)).toEqual([]);
   });
 
+  it('R336: between the pictures of a series the card stays with ComfyUI', async () => {
+    const t0 = 80_000_000;
+    for (const at of [0, 60_000]) {
+      busy = true;
+      await leash.comfyLeashTick(t0 + at);
+      busy = false;
+      expect(await leash.comfyLeashTick(t0 + at + 40_000)).toEqual(at ? [] : ['comfy']); // one picture alone: at once
+    }
+    expect(await leash.comfyLeashTick(t0 + 130_000)).toEqual([]);
+    expect(await leash.comfyLeashTick(t0 + 140_000)).toEqual(['comfy']); // 80 s after the last picture
+  });
+
   it('R221: what counts as wanted', () => {
     const r = (cpu: boolean, isBusy: boolean, vramBytes: number) => ({ option: 1, name: 'x', cpu, busy: isBusy, models: [{ model: 'm', sizeBytes: 100, vramBytes }] });
     const w = (...routes: ReturnType<typeof r>[]) => leash.firstCardWanted({ idleMove: true, moves: [], routes });

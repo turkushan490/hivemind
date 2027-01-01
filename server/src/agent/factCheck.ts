@@ -295,6 +295,16 @@ export function sumIgnored(answer: string, question: string, sums: string): stri
   return ownNumbers(answer, `${question}\n${sums}`);
 }
 
+/** R330: "17 dozen met 23 pennen" worked out as 17*12+9: a number of the question is in no sum, and one nobody gave took its place. */
+export function sumLeftOut(question: string, sums: string): { left: string[]; own: string[] } | undefined {
+  const lines = sums.split('\n').filter((l) => l.includes(' = '));
+  const used = lines.flatMap((l) => numbersOf(l.slice(0, l.lastIndexOf(' = '))));
+  const known = [...allNumbers(question), ...lines.flatMap((l) => numbersOf(l.split(' = ').at(-1)!))];
+  const left = numbersOf(question).filter((n) => !used.some((u) => sameNumber(u, n))).map((n) => n.s);
+  const own = used.filter((n) => !known.some((k) => sameNumber(k, n))).map((n) => n.s);
+  return left.length && own.length ? { left: [...new Set(left)], own: [...new Set(own)] } : undefined;
+}
+
 /** R304: numbers in a spoken answer that nobody gave: worked out in its head, or from memory ("one" is mostly just a word). */
 export const ownNumbers = (answer: string, given: string): string[] => {
   const known = allNumbers(given);

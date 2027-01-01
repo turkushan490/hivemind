@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ollamaAdapter } from '../src/providers/ollama.js';
 import { openaiAdapter } from '../src/providers/openai.js';
 import { parsePlan, parseVerdict as pictureVerdict, heuristicPlan } from '../src/agent/chatAgent.js';
-import { sumIgnored } from '../src/agent/factCheck.js';
+import { sumIgnored, sumLeftOut } from '../src/agent/factCheck.js';
 import { countForced, endless, forceCallSchema, forceCounts, readForcedCall, requiredToolStream, schemaToolStream } from '../src/agent/forceCall.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA, SUPERVISOR_SCHEMA } from '../src/agent/schemas.js';
 import { parseVerdict, SUPERVISOR_SYSTEM } from '../src/agent/supervisor.js';
@@ -43,6 +43,13 @@ describe('a step that only talked is asked again with a schema (Ollama)', () => 
     expect(sumIgnored('17 × 23 = 391, met 9 erbij 400 pennen', q, '17*23+9 = 400\n')).toEqual([]);
     expect(sumIgnored('Je hebt 23 pennen per doos', q, '17*23+9 = 400\n')).toEqual([]);
     expect(sumIgnored('Dat zijn er 411', q, '')).toEqual([]);
+  });
+  it('R330: a number of the question that no sum used, while another took its place, is seen', () => {
+    const q = 'Ik koop 17 dozen met in elke doos 23 pennen, en ik had er thuis al 9. Hoeveel pennen heb ik dan?';
+    expect(sumLeftOut(q, '17*12 = 204\n(17*12)+9 = 213\n')).toEqual({ left: ['23'], own: ['12'] });
+    expect(sumLeftOut(q, '17*23 = 391\n391+9 = 400\n')).toBeUndefined();
+    expect(sumLeftOut('I am 40 and buy 3 books of 5 euro', '3*5 = 15\n')).toBeUndefined();
+    expect(sumLeftOut(q, '')).toBeUndefined();
   });
   it('R327: an endless reply is cut off and asked again without the schema', async () => {
     const e = engine('{"reason":"' + 'look it up again and again, '.repeat(4000), [{ type: 'token', text: 'ok' }, { type: 'done' }]);

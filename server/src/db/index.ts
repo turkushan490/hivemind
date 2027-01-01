@@ -924,6 +924,10 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX extern_messages_chat ON extern_messages(chat_id, id);
   ALTER TABLE api_tokens ADD COLUMN keep_chats INTEGER NOT NULL DEFAULT 1;
   `,
+  // R330: the key itself, encrypted, so its owner can copy a filled-in config later.
+  `
+  ALTER TABLE api_tokens ADD COLUMN token_enc TEXT;
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

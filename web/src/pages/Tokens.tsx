@@ -2,7 +2,7 @@ import { Select } from '../components/Select';
 import type { AccessOverview } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { toast } from '../notify';
+import { ApiConfig, type ApiModel } from '../components/ApiConfig';
 
 interface Token {
   id: string;
@@ -28,7 +28,7 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
   const [profiles, setProfiles] = useState<AccessOverview['profiles']>([]);
   const [profileId, setProfileId] = useState('');
   const [name, setName] = useState('');
-  const [fresh, setFresh] = useState('');
+  const [config, setConfig] = useState('');
   const [limit, setLimit] = useState(false);
   const [canvases, setCanvases] = useState('');
   const [memory, setMemory] = useState('');
@@ -60,14 +60,14 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
     <div className="card space-y-3">
       <h2 className="font-semibold">API tokens</h2>
       <p className="text-sm text-slate-400">
-        For the phone app, Home Assistant or scripts. Send as <code>Authorization: Bearer hm_…</code>.
+        For the phone app, Home Assistant, coding agents or scripts. <b>Copy config</b> gives a program everything it needs.
       </p>
       <div className="flex gap-2">
         <input className="input" placeholder="Name, e.g. Home Assistant" value={name} onChange={(e) => setName(e.target.value)} />
         <button
           className="btn"
           onClick={async () => {
-            const t = await api<{ token: string }>('/api/tokens', {
+            const t = await api<{ id: string }>('/api/tokens', {
               body: {
                 name,
                 keepChats,
@@ -75,7 +75,7 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
                 ...(limit && { canvases: list(canvases), memory: list(memory), training, skills, ...(list(datasets).length && { datasets: list(datasets) }) }),
               },
             });
-            setFresh(t.token);
+            setConfig(t.id);
             setName('');
             setProfileId('');
             setLimit(false);
@@ -123,15 +123,14 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
           </p>
         </div>
       )}
-      {fresh && (
-        <p className="rounded-md border border-amber-700 bg-amber-950/40 p-2 text-sm">
-          Copy it now, it won't be shown again: <code className="break-all">{fresh}</code>
-        </p>
-      )}
+      {config && <ApiConfig key={config} keyId={config} onClose={() => setConfig('')} />}
       {tokens.map((t) => (
         <div key={t.id} className="flex flex-wrap items-center gap-2 border-t border-[#30363d] pt-2 text-sm">
           <span className="font-medium">{t.name}</span>
           <code className="text-slate-500">{t.prefix}…</code>
+          <button type="button" className="btn px-3 py-1 text-xs" title="The settings for a program, with this key filled in" onClick={() => setConfig(t.id)}>
+            Copy config
+          </button>
           {t.scope && (
             <span
               className="truncate rounded bg-indigo-950/60 px-1.5 py-0.5 text-xs text-indigo-200"
@@ -219,7 +218,7 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
  */
 function ApiModels() {
   const [on, setOn] = useState<boolean | null>(null);
-  const [models, setModels] = useState<{ id: string; name?: string; hivemind?: { kind?: string; tools?: boolean | string; contextLength?: number } }[]>([]);
+  const [models, setModels] = useState<ApiModel[]>([]);
   const load = async () => {
     const prefs = await api<{ apiModels?: boolean }>('/api/me/prefs', { quiet: true }).catch(() => ({}) as { apiModels?: boolean });
     const me = await api<{ role: string }>('/api/auth/me', { quiet: true }).catch(() => ({ role: 'user' }));
@@ -232,22 +231,6 @@ function ApiModels() {
   }, []);
   if (on === null) return null;
   const toolModels = models.filter((m) => m.hivemind?.tools);
-  const opencode = () =>
-    JSON.stringify(
-      {
-        $schema: 'https://opencode.ai/config.json',
-        provider: {
-          hivemind: {
-            npm: '@ai-sdk/openai-compatible',
-            name: 'HiveMind',
-            options: { baseURL: `${location.origin}/v1`, apiKey: '{file:~/.config/opencode/hivemind-token}' },
-            models: Object.fromEntries(toolModels.map((m) => [m.id, { name: m.name ?? m.id, tool_call: true, ...(m.hivemind?.contextLength && { limit: { context: m.hivemind.contextLength, output: 8192 } }) }])),
-          },
-        },
-      },
-      null,
-      2,
-    );
   return (
     <div className="card space-y-2">
       <h2 className="font-semibold">Coding agents (T3 Code, OpenCode)</h2>
@@ -274,16 +257,6 @@ function ApiModels() {
           <p className="text-xs text-slate-400">
             {models.length} models, {toolModels.length} with tools{toolModels.length ? `: ${toolModels.slice(0, 6).map((m) => m.id).join(', ')}${toolModels.length > 6 ? ', …' : ''}` : ''}.
           </p>
-          <button
-            className="btn-ghost"
-            disabled={!toolModels.length}
-            onClick={async () => {
-              await navigator.clipboard.writeText(opencode()).catch(() => {});
-              toast('OpenCode config copied: put it in ~/.config/opencode/opencode.json and the token in hivemind-token', 'ok');
-            }}
-          >
-            Copy OpenCode config
-          </button>
         </>
       )}
     </div>

@@ -84,7 +84,7 @@ import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, 
 import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAgain, markRows, openRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
-import { aboutPage, allWorkedOut, sumIgnored, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
+import { aboutPage, allWorkedOut, sumIgnored, sumLeftOut, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, MAX_FAULT_VERSIONS, type Model3dAgentTool, readText } from './model3dTool.js';
 import { FULLY_RIGHT, model3dSize, pickName, WORK_MAX_MS, type WorkBest, type WorkKind } from '@hivemind/shared';
 import { bestModelTool, checkLine, choiceLine, choiceNote, tryLine, tryResult, type WorkChoice, type WorkPick } from './bestModel.js';
@@ -8140,6 +8140,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             continue;
           }
           leftOver = 'the project is empty: it never called write_file';
+        }
+        // R330 — A NUMBER OF THE QUESTION LEFT OUT: "17 dozen met 23 pennen" became 17 * 12 (English "dozen"), the 23 was never used.
+        const leftOut = !signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !plan.write && plan.exact && toolByName.has('calculate') && sumNudges < 1 && roomForMore(step) ? sumLeftOut(workText, sumSaid) : undefined;
+        if (leftOut) {
+          sumNudges++;
+          lastDraft = stepText;
+          forceTools = true;
+          yield { type: 'watch', level: 'warn', note: `The sum does not use ${leftOut.left.slice(0, 3).join(', ')} from the question — reading it again` };
+          convo = [
+            ...convo,
+            { role: 'assistant', content: stepText },
+            { role: 'user', content: `(From the app, not the user) The question gives ${leftOut.left.slice(0, 4).join(', ')}, and your sum never used that; it used ${leftOut.own.slice(0, 4).join(', ')}, which the question does not give. Read the question again in its own language: a word can look like an English word and mean something else. If that number belongs in the sum, call calculate with the right sum and answer with its result. If your sum was right, give the same answer again. Answer in the language of the question and say nothing about this check.` },
+          ];
+          answer = answer.slice(0, answer.length - stepText.length);
+          yield { type: 'redo', note: 'a number of the question was not used — reading it again' };
+          if (answer) yield { type: 'token', text: answer };
+          continue;
         }
         // R328 — A SUM IT DID NOT USE: the calculator got a wrong sum (17*12*23+9), the answer a number from its head.
         const ignored = !signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !plan.write && plan.exact && toolByName.has('calculate') && sumNudges < 1 && roomForMore(step) ? sumIgnored(stepText, workText, sumSaid) : [];

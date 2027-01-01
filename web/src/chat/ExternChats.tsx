@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { AnswerView } from '../components/AnswerView';
-import { toast } from '../notify';
+import { ApiConfig } from '../components/ApiConfig';
 
 /** R320: the External tab: what programs outside HiveMind (Claude Code, games, scripts) asked through /v1. Read only. */
 
@@ -52,13 +52,6 @@ const when = (ms: number) => {
   return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 };
 
-const example = () => `curl ${location.origin}/v1/chat/completions \\
-  -H "Authorization: Bearer YOUR_TOKEN" \\
-  -H "Content-Type: application/json" \\
-  -H "X-HiveMind-Client: My program" \\
-  -H "X-HiveMind-Session: talk-1" \\
-  -d '{"model": "PROVIDER/MODEL", "messages": [{"role": "user", "content": "Hello"}]}'`;
-
 function Folded({ title, text }: { title: string; text: string }) {
   return (
     <details className="max-w-[95%] rounded-md border border-[#30363d] px-2 py-1.5 text-xs text-slate-400">
@@ -93,6 +86,7 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
   const [binned, setBinned] = useState<Chat>();
   const [round, setRound] = useState(0);
   const [making, setMaking] = useState(false);
+  const [connect, setConnect] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const rows = open?.rows ?? [];
@@ -176,6 +170,11 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
   const list = (
     <aside className={`${phone ? 'w-full' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`} data-testid="extern-list">
       <input className="input w-full text-sm" placeholder="Search titles and text" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search the external chats" />
+      {phone && !!chats?.length && (
+        <button type="button" className="btn min-h-10 text-sm" onClick={() => setConnect(true)}>
+          Connect a program
+        </button>
+      )}
       {binned && (
         <div className="flex items-center gap-2 rounded-md border border-[#30363d] px-2 py-1.5 text-xs text-slate-400">
           <span className="min-w-0 flex-1 truncate">In the bin: {binned.title}</span>
@@ -196,18 +195,25 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
           </button>
         ))}
         {chats?.length === 0 && query && <p className="px-1 py-4 text-center text-xs text-slate-500">No chat matches.</p>}
-        {phone && chats?.length === 0 && !query && <HowTo />}
+        {phone && chats?.length === 0 && !query && <HowTo onConnect={() => setConnect(true)} />}
       </div>
       {listSwitch}
     </aside>
   );
-  if (phone && !openId) return list;
+  const config = connect && <ApiConfig onClose={() => setConnect(false)} />;
+  if (phone && !openId) return <>{list}{config}</>;
 
   return (
     <>
       {!phone && list}
+      {config}
       <main className="flex min-w-0 flex-1 flex-col gap-2 overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117] p-3" data-testid="extern-chat">
-        {!openId && (chats?.length === 0 && !query ? <HowTo /> : <p className="py-6 text-center text-xs text-slate-500">Pick a chat on the left.</p>)}
+        {!openId && !!chats?.length && (
+          <button type="button" className="btn min-h-9 self-end px-3 text-xs" onClick={() => setConnect(true)}>
+            Connect a program
+          </button>
+        )}
+        {!openId && (chats?.length === 0 && !query ? <HowTo onConnect={() => setConnect(true)} /> : <p className="py-6 text-center text-xs text-slate-500">Pick a chat on the left.</p>)}
         {openId && (
           <div className="flex flex-wrap items-center gap-2 border-b border-[#30363d] pb-2">
             {phone && (
@@ -228,6 +234,9 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
               <div className="flex shrink-0 gap-2">
                 <button type="button" className="btn min-h-9 px-3 text-xs" disabled={making || open.chat.busy} onClick={() => void goOn()} title={open.chat.busy ? 'It is still busy' : 'Makes a normal chat with these messages'}>
                   Go on in a chat
+                </button>
+                <button type="button" className="btn-ghost min-h-9 px-3 text-xs" onClick={() => setConnect(true)}>
+                  API key
                 </button>
                 <button type="button" className="btn-ghost min-h-9 px-3 text-xs" onClick={() => void bin(open.chat, true)}>
                   Move to bin
@@ -255,36 +264,12 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
   );
 }
 
-function HowTo() {
+function HowTo({ onConnect }: { onConnect: () => void }) {
   return (
-    <div className="mx-auto max-w-xl space-y-3 py-6 text-sm text-slate-400" data-testid="extern-howto">
-      <p>
-        Let a program use your models at <code className="break-all">{location.origin}/v1</code>, with a token from{' '}
-        <button
-          type="button"
-          className="text-sky-300 hover:underline"
-          onClick={() => {
-            sessionStorage.setItem('hm.settings.open', 'tokens');
-            window.dispatchEvent(new CustomEvent('hm:open-tab', { detail: 'settings' }));
-            window.dispatchEvent(new Event('hm:open-settings'));
-          }}
-        >
-          Settings &gt; API tokens
-        </button>
-        . The headers <code>X-HiveMind-Client</code> (its name) and <code>X-HiveMind-Session</code> (which talk) give each talk its own chat here.
-      </p>
-      <pre className="overflow-x-auto rounded-md border border-[#30363d] bg-[#161b22] p-3 text-xs text-slate-300">{example()}</pre>
-      <button
-        type="button"
-        className="btn min-h-9 px-3 text-xs"
-        onClick={() =>
-          void navigator.clipboard?.writeText(example()).then(
-            () => toast('Copied: put your own token and model in it', 'ok'),
-            () => toast('Could not copy: the browser did not allow it', 'info'),
-          )
-        }
-      >
-        Copy the example
+    <div className="mx-auto max-w-xl space-y-3 py-6 text-center text-sm text-slate-400" data-testid="extern-howto">
+      <p>Connect a program, and what it asks your models shows up here.</p>
+      <button type="button" className="btn min-h-10 px-4" onClick={onConnect}>
+        Connect a program
       </button>
     </div>
   );

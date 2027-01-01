@@ -312,7 +312,8 @@ function totals(s: WSheet, notes: string[]) {
     const row = s.rows[r];
     // R327: ",Total": the word stands in the column of the numbers, so there was no room for the sum.
     const at = row.findIndex(has);
-    if (at > 0 && cols.includes(at) && typeof row[at]!.v === 'string' && !row[at]!.f) [row[0], row[at]] = [row[at], undefined];
+    // R330: ",,Total": or even in a column past the table.
+    if (at > 0 && (cols.includes(at) || (!cols.includes(0) && row.filter(has).length === 1)) && typeof row[at]!.v === 'string' && !row[at]!.f) [row[0], row[at]] = [row[at], undefined];
     // "=SUM(B2:B5)" typed as text in a total row: code writes its own SUM of the rows there.
     const typedSum = (c: number) => /^=\s*(?:SUM|SOM|TOPLA|SUMME)\s*\([^()]*\)\s*$/i.test(say(row[c])) || /^=\s*(?:\$?[A-Z]{1,3}\$?\d+\s*\+?\s*)+$/i.test(say(row[c]));
     const empty = !row.some((c) => c?.f || typeof c?.v === 'number');

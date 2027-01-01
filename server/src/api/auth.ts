@@ -1,7 +1,7 @@
 import { lockAfter, setUnlocked } from '../services/unlock.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
-import { hashPassword, newId, randomToken, sha256, verifyPassword } from '../crypto.js';
+import { decrypt, encrypt, hashPassword, newId, randomToken, sha256, verifyPassword } from '../crypto.js';
 import { db } from '../db/index.js';
 import { getProfile, newUsersProfile, userProfileId } from '../services/access.js';
 import { isTestUser } from '../services/testUserId.js';
@@ -61,9 +61,11 @@ function findUserBySession(token: string): User | undefined {
 
 function findUserByApiToken(token: string): User | undefined {
   const row = db
-    .prepare('SELECT u.id, u.username, u.role, t.id AS tid, t.name AS tname, t.scope FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?')
-    .get(sha256(token)) as (User & { tid: string; tname: string; scope: string | null }) | undefined;
+    .prepare('SELECT u.id, u.username, u.role, t.id AS tid, t.name AS tname, t.scope, t.token_enc AS enc FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?')
+    .get(sha256(token)) as (User & { tid: string; tname: string; scope: string | null; enc: string | null }) | undefined;
   if (!row) return;
+  // R330: a key from before this was kept fills itself in the first time it is used.
+  if (!row.enc) db.prepare('UPDATE api_tokens SET token_enc = ? WHERE id = ?').run(encrypt(token, row.tid), row.tid);
   db.prepare("UPDATE api_tokens SET last_used_at = datetime('now') WHERE id = ?").run(row.tid);
   return { id: row.id, username: row.username, role: row.role, tokenId: row.tid, tokenName: row.tname, ...(row.scope && { scope: JSON.parse(row.scope) as TokenScope }) };
 }
@@ -400,7 +402,7 @@ export function authRoutes(app: FastifyInstance) {
     if (profileId !== undefined && (typeof profileId !== 'string' || !getProfile(profileId))) return reply.code(400).send({ error: 'No such access profile' });
     const token = `hm_${randomToken(24)}`;
     const id = newId();
-    db.prepare('INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, scope, profile_id, keep_chats) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    db.prepare('INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, scope, profile_id, keep_chats, token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
       id,
       req.user!.id,
       name,
@@ -409,9 +411,19 @@ export function authRoutes(app: FastifyInstance) {
       scope ? JSON.stringify(scope) : null,
       (profileId as string | undefined) ?? null,
       body.keepChats === false ? 0 : 1,
+      encrypt(token, id),
     );
-    // Only time the full token is shown.
     return { id, name, token, ...(scope && { scope }), ...(profileId !== undefined && { profileId }) };
+  });
+
+  /** R330: the key itself, for the ready-made config. Only for its owner in the browser: a key can never read keys. */
+  app.get('/api/tokens/:id/key', { preHandler: requireUser }, async (req, reply) => {
+    if (req.user!.tokenId) return reply.code(403).send({ error: 'Log in with the browser to see a key' });
+    const { id } = req.params as { id: string };
+    const row = db.prepare('SELECT token_enc AS enc FROM api_tokens WHERE id = ? AND user_id = ?').get(id, req.user!.id) as { enc: string | null } | undefined;
+    if (!row) return reply.code(404).send({ error: 'No such token' });
+    if (!row.enc) return reply.code(409).send({ error: 'This older key was never kept. It fills in by itself once a program has used it; or make a new one.' });
+    return reply.header('Cache-Control', 'no-store').send({ token: decrypt(row.enc, id) });
   });
 
   /** Whether what a program does with this token is kept as a chat (the External tab); for limited and full tokens. */

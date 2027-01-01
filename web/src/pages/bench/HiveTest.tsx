@@ -5,25 +5,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../api';
 import { Loading } from '../../components/Motion';
 import { dateText } from './ui';
+import { copyText } from '../../copyText';
 
 const LOOK: Record<HiveTestResult['mark'], [string, string]> = { right: ['right', 'text-emerald-300'], wrong: ['wrong', 'text-red-300'], open: ['not finished', 'text-amber-300'] };
 const count = (r: HiveTestRun, mark: HiveTestResult['mark']) => r.results.filter((x) => x.mark === mark).length;
-
-/** A page opened over plain http has no clipboard: then the old way. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const box = document.createElement('textarea');
-    box.value = text;
-    document.body.append(box);
-    box.select();
-    const ok = document.execCommand('copy');
-    box.remove();
-    return ok;
-  }
-}
 
 function Results({ results }: { results: HiveTestResult[] }) {
   return (

@@ -114,6 +114,8 @@ export interface ChatRequest {
   rawTools?: Set<string>;
   stop?: string | string[];
   topP?: number;
+  /** R354: a new try after a loop: push the model away from what it just wrote (Ollama); others ignore it. */
+  breakLoop?: boolean;
   /** Run on the CPU only (Ollama num_gpu 0): it then needs no turn on the GPU (the picture checker while ComfyUI draws). */
   cpu?: boolean;
   /** R111: run on this route of ollama-gpu-router only (a GPU UUID or "cpu"): the X-Ollama-Route header. */

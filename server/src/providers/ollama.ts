@@ -215,6 +215,9 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
               ...(numPredict !== undefined && { num_predict: numPredict }),
               ...(req.numCtx !== undefined && { num_ctx: req.numCtx }),
               ...(req.topP !== undefined && { top_p: req.topP }),
+              // R354: 1.5 is what Qwen advises against endless repeats (repeat_penalty stays 1); Ollama looks back only 64
+              // tokens by itself, shorter than most loops.
+              ...(req.breakLoop && { presence_penalty: 1.5, repeat_last_n: 1024 }),
               ...(req.stop !== undefined && { stop: Array.isArray(req.stop) ? req.stop : [req.stop] }),
               // gpuOnly (the picture checker): force EVERY layer onto the GPU. When ComfyUI held the GPU as the model
               // loaded, Ollama quietly leaves most layers on the CPU even after VRAM frees — so a 6GB checker that fits

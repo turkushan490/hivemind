@@ -6,6 +6,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { db } from '../db/index.js';
 import { withHostLock, type ResolvedProvider } from '../engine/run.js';
 import { StuckTail } from '../providers/loopGuard.js';
+import { limitsFromInfo, memoryFor, nextMemory } from '../agent/memorySize.js';
 import type { ChatMessage, ChatRequest, ToolCall, ToolDef } from '../providers/types.js';
 import { DESK_NUM_CTX, isDeskModel, localName } from '../providers/ollama.js';
 import { isOllamaDecisionModel } from '../providers/decisions.js';
@@ -31,6 +32,13 @@ import type { LiveSpeech } from './liveSpeech.js';
 
 /** Context size API calls get on Ollama (its own default of 4096 is far too small for an agent's ~12k first request). */
 export const API_NUM_CTX = 32768;
+/** R354: the most a call gets by itself when it does not fit, if the model can take it. */
+const API_MAX_CTX = 131072;
+/** R354: room kept for the answer; programs often send a far higher max_tokens than they use. */
+const ANSWER_ROOM = 8192;
+/** R354: how often a call that got stuck in a loop is tried in all. */
+const LOOP_TRIES = 3;
+const TOO_LONG = /longer than the context length/i;
 
 /** "colibri/qwen36-35b" → provider and model (the model may have slashes of its own: "ollama/hf.co/x/y:Q4"). */
 export function splitModelId(id: string): { providerId: string; model: string } | undefined {
@@ -153,6 +161,9 @@ export function isApiModel(m: ModelInfo, kind: string) {
   return !m.kind && kind !== 'comfyui' && kind !== 'decision' && !(kind === 'ollama' && isOllamaDecisionModel(m.model));
 }
 
+/** R354: this try was stopped because the model only repeated itself. */
+class LoopError extends Error {}
+
 let externLogged = false;
 /** Keeping the chat never breaks an answer: a problem is logged once. */
 function externSafe<T>(work: () => T): T | undefined {
@@ -211,14 +222,27 @@ export async function callApiModel(
   }
   const info = await p.modelInfo(model).catch(() => undefined);
   const ollama = p.local && p.adapter.pull !== undefined;
-  const numCtx = ollama ? (isDeskModel(localName(model)) ? DESK_NUM_CTX : API_NUM_CTX) : undefined;
-  const limit = numCtx ?? info?.contextLength;
+  let numCtx = ollama ? (isDeskModel(localName(model)) ? DESK_NUM_CTX : API_NUM_CTX) : undefined;
   const need = roughTokens(messages, tools);
+  const maxTokens = Number(body.max_completion_tokens ?? body.max_tokens);
+  // R354: the biggest size this model can get here (Ollama's model list does not say it, /api/show does).
+  const ctxCap = async () => {
+    if (numCtx === DESK_NUM_CTX) return numCtx;
+    const max = info?.contextLength ?? limitsFromInfo(await p.adapter.modelInfo?.(model).catch(() => undefined))?.max;
+    return Math.min(max ?? API_NUM_CTX, API_MAX_CTX);
+  };
+  if (numCtx === API_NUM_CTX) {
+    // Many models count every digit as a token of its own: code full of numbers is far more than 4 characters a token.
+    const digits = messages.reduce((n, m) => n + ((m.content + JSON.stringify(m.toolCalls ?? '')).match(/\d/g)?.length ?? 0), 0);
+    const room = (need + digits * 0.75 + Math.min(maxTokens > 0 ? maxTokens : ANSWER_ROOM, ANSWER_ROOM)) / 0.95;
+    // Normal calls keep the one size: another one makes Ollama load the model again.
+    if (room > numCtx) numCtx = Math.max(numCtx, memoryFor(room, await ctxCap()));
+  }
+  const limit = numCtx ?? info?.contextLength;
   if (limit && need > limit)
     return reply
       .code(400)
       .send(apiError(`This request is about ${need} tokens and ${model} takes ${limit} here. Send less, or use a model with a bigger context.`, 'invalid_request_error', 'context_length_exceeded'));
-  const maxTokens = Number(body.max_completion_tokens ?? body.max_tokens);
   const chatReq: ChatRequest = {
     model,
     messages,
@@ -294,6 +318,10 @@ export async function callApiModel(
   const calls: { id: string; name: string; arguments: string; extra?: Record<string, unknown> }[] = [];
   let usage = { prompt_tokens: 0, completion_tokens: 0 };
   let stopped: 'length' | undefined;
+  let tooLong: string | undefined;
+  // R339: a model that writes the same piece over and over never ends by itself (the chats had this check, this did not).
+  let stuckText = new StuckTail();
+  let stuckThought = new StuckTail();
   let genMs: number | undefined;
   let speed: number | undefined;
   const externEnd = (status: 'done' | 'stopped' | 'failed', why?: string) => {
@@ -305,24 +333,73 @@ export async function callApiModel(
       endExtern(externId, { text, tools: made, tokens: usage.completion_tokens || undefined, tokensPerSec: speed, ms: Date.now() - startedAt, status });
     });
   };
+  const asked = chatReq.messages;
+  /** The model goes on behind what is in the answer already. */
+  const goOnBehind = () => {
+    chatReq.messages = content ? [...asked, { role: 'assistant', content }] : asked;
+    chatReq.think = false;
+  };
+  // R354: how much of the answer the program has. Text cannot be taken back, so a part that repeats waits until it is clear
+  // that it is no loop (and white space at the end: Ollama cuts that off when the model goes on behind it).
+  let sent = 0;
+  const sure = (text: string, held: number) => text.slice(0, text.length - held).replace(/[\uD800-\uDBFF]$/, '');
+  const release = (all = false) => {
+    const ready = all || !ollama ? content : sure(content, stuckText.held).trimEnd();
+    const text = ready.slice(sent);
+    if (!text) return;
+    sent = ready.length;
+    o.speech?.push(text);
+    send?.({ ...base, choices: [{ index: 0, delta: { content: text }, finish_reason: null }] });
+  };
+  let sentThought = 0;
+  const releaseThought = (all = false) => {
+    const text = (all || !ollama ? reasoning : sure(reasoning, stuckThought.held)).slice(sentThought);
+    if (!text) return;
+    sentThought += text.length;
+    send?.({ ...base, choices: [{ index: 0, delta: { reasoning_content: text }, finish_reason: null }] });
+  };
   // R335: the first part was written before HiveMind restarted; the model goes on behind it.
   if (extern?.resume && ollama && !tools?.length && !body.response_format) {
     content = extern.resume;
     now.write(content);
     send?.({ ...base, choices: [{ index: 0, delta: { content }, finish_reason: null }] });
-    chatReq.messages = [...chatReq.messages, { role: 'assistant', content }];
-    chatReq.think = false;
+    sent = content.length;
+    goOnBehind();
   }
-  // R339: a model that writes the same piece over and over never ends by itself (the chats had this check, this did not).
-  const stuck = new StuckTail();
   let looped: string | undefined;
-  const watch = (text: string | undefined) => {
-    const piece = text && stuck.push(text);
-    if (!piece) return;
-    const short = piece.trim().replace(/\s+/g, ' ').slice(0, 60);
-    looped = `${model} got stuck writing "${short}" over and over, so it was stopped. Ask again, or split the question into smaller parts`;
-    stop.abort();
-    throw new Error(looped);
+  let tail = stuckText;
+  /** What went wrong on the way and was solved by a new try: a notice, not a problem. */
+  const saved: string[] = [];
+  let toolSent = false;
+  let attempt = new AbortController();
+  const watch = (on: StuckTail, text: string | undefined) => {
+    if (!text) return;
+    tail = on;
+    if (!on.push(text)) return;
+    attempt.abort();
+    throw new LoopError();
+  };
+  /** R354: ready for a new try after a loop, or false when the program already has what cannot be taken back. */
+  const startAgain = (tries: number): boolean => {
+    // What was written up to the loop, its piece once; a word that was cut in two is made whole again.
+    let cut = content.length - stuckText.held;
+    const word = /[\p{L}\p{N}_]$/u.test(content.slice(0, cut)) ? /^[\p{L}\p{N}_]+/u.exec(content.slice(cut))?.[0].length ?? 0 : 0;
+    if (word < stuckText.piece.length) cut += word;
+    content = content.slice(0, Math.max(send ? sent : 0, content.slice(0, cut).trimEnd().length));
+    if (tail === stuckThought) reasoning = reasoning.slice(0, reasoning.length - stuckThought.held);
+    if (!ollama || toolSent || tries >= LOOP_TRIES) return false;
+    // With tools or a fixed answer format: from the start, unless the program already has a part of the text.
+    if ((tools?.length || body.response_format) && !(send && sent)) content = '';
+    now.set({ full: content, text: content.slice(-300) });
+    calls.length = 0;
+    stuckText = new StuckTail();
+    stuckText.push(content.slice(-2000));
+    stuckThought = new StuckTail();
+    goOnBehind();
+    if (maxTokens > 0) chatReq.maxTokens = Math.max(1, Math.round(maxTokens - content.length / 4));
+    chatReq.temperature = Math.max(typeof body.temperature === 'number' ? body.temperature : 0, tries === 1 ? 0.7 : 1);
+    chatReq.breakLoop = true;
+    return true;
   };
   const work = async () => {
     startedAt = Date.now();
@@ -330,8 +407,56 @@ export async function callApiModel(
     note = ': working';
     now.set({ state: 'reading the prompt' });
     const t0 = Date.now();
-    alive();
-    for await (const c of p.adapter.stream(chatReq, stop.signal)) {
+    for (let tries = 1; ; ) {
+      try {
+        attempt = new AbortController();
+        alive();
+        await writeAnswer();
+        release(true);
+        releaseThought(true);
+        break;
+      } catch (err) {
+        if (stop.signal.aborted) throw err;
+        const message = (err as Error).message;
+        // R354: Ollama stops a loop of one token by itself.
+        if (err instanceof LoopError || /token repeat limit/i.test(message)) {
+          const what = `${model} got stuck writing "${tail.piece.trim().replace(/\s+/g, ' ').slice(0, 60) || 'blank space'}" over and over`;
+          if (!startAgain(tries)) {
+            looped = `${what}, so it was stopped${tries > 1 ? ` (tried ${tries} times)` : ''}. Ask again, or split the question into smaller parts`;
+            throw new Error(looped);
+          }
+          tries++;
+          if (tries === 2) saved.push(what);
+        } else if (ollama && numCtx && TOO_LONG.test(message)) {
+          const next = nextMemory(numCtx, await ctxCap());
+          if (next <= numCtx) {
+            tooLong = `This request is too long for ${model}: it takes ${numCtx} tokens here. Send less, or use a model with a bigger context`;
+            throw new Error(tooLong);
+          }
+          saved.push(`the request did not fit in ${numCtx} tokens, so ${model} got ${next}`);
+          chatReq.numCtx = numCtx = next;
+        } else {
+          release(true);
+          releaseThought(true);
+          throw err;
+        }
+      }
+    }
+    if (saved.length) logError({ source: 'run', level: 'notice', message: `/v1 ${id}: ${saved.join('; ')}. HiveMind tried again by itself and it went on`, userId: user.id });
+    // What the log shows for this call.
+    const secs = genMs ? genMs / 1000 : firstAt ? (Date.now() - firstAt) / 1000 : 0;
+    if (secs > 0 && usage.completion_tokens) speed = Math.round((usage.completion_tokens / secs) * 10) / 10;
+    noteCall(req, {
+      promptTokens: usage.prompt_tokens || undefined,
+      completionTokens: usage.completion_tokens || undefined,
+      ...(speed && { tokensPerSec: speed }),
+      ...(firstAt && { firstTokenMs: firstAt - t0 }),
+      ...(calls.length && { toolCalls: calls.filter(Boolean).map((x) => x.name) }),
+    });
+  };
+  const writeAnswer = async () => {
+    const stuckArgs = new StuckTail();
+    for await (const c of p.adapter.stream(chatReq, AbortSignal.any([stop.signal, attempt.signal]))) {
       alive();
       if (c.type === 'loading') {
         note = ': loading model';
@@ -343,22 +468,26 @@ export async function callApiModel(
         now.write(c.text);
         now.set({ tokensPerSec: Math.round((now.set({}).tokens / Math.max(0.2, (Date.now() - firstAt) / 1000)) * 10) / 10 });
         content += c.text;
-        o.speech?.push(c.text);
-        send?.({ ...base, choices: [{ index: 0, delta: { content: c.text }, finish_reason: null }] });
-        watch(c.text);
+        watch(stuckText, c.text);
+        releaseThought(true);
+        release();
       } else if (c.type === 'thinking') {
         if (!firstAt) firstAt = Date.now();
         now.write(c.text, true);
         reasoning += c.text;
-        send?.({ ...base, choices: [{ index: 0, delta: { reasoning_content: c.text }, finish_reason: null }] });
-        watch(c.text);
+        watch(stuckThought, c.text);
+        releaseThought();
       } else if (c.type === 'tool_call') {
         const call = (calls[c.index] ??= { id: c.id ?? `call_${c.index}_${newId().slice(0, 8)}`, name: '', arguments: '' });
         if (c.id) call.id = c.id;
         if (c.name) call.name += c.name;
         if (c.arguments) call.arguments += c.arguments;
         if (c.extra) call.extra = { ...call.extra, ...c.extra };
-        watch(c.arguments);
+        watch(stuckArgs, c.arguments);
+        // The text before a tool call is complete.
+        releaseThought(true);
+        release(true);
+        toolSent = !!send;
         if (!firstAt) firstAt = Date.now();
         now.set({ state: 'calling a tool', toolCalls: calls.filter(Boolean).map((x) => x.name).filter(Boolean) });
         send?.({
@@ -386,16 +515,6 @@ export async function callApiModel(
         genMs = c.genMs;
       }
     }
-    // What the log shows for this call.
-    const secs = genMs ? genMs / 1000 : firstAt ? (Date.now() - firstAt) / 1000 : 0;
-    if (secs > 0 && usage.completion_tokens) speed = Math.round((usage.completion_tokens / secs) * 10) / 10;
-    noteCall(req, {
-      promptTokens: usage.prompt_tokens || undefined,
-      completionTokens: usage.completion_tokens || undefined,
-      ...(speed && { tokensPerSec: speed }),
-      ...(firstAt && { firstTokenMs: firstAt - t0 }),
-      ...(calls.length && { toolCalls: calls.filter(Boolean).map((x) => x.name) }),
-    });
   };
 
   // R353: outside programs wait in one line for this server's own hardware; the program and the External chat read where
@@ -440,16 +559,18 @@ export async function callApiModel(
     // R342: the asking program hung up, or the user pressed Unload: that is their choice, not a problem.
     const gone = reply.raw.destroyed && !looped;
     const why = looped ?? (unloaded ? `${model} was stopped by Unload` : undefined) ?? (stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped: nothing came in for ${seconds} seconds` : (err as Error).message);
-    if (!gone && !unloaded) logError({ source: 'run', message: `/v1 ${id}: ${why}`, userId: user.id });
+    // R354: too long for the model is the asking program's mistake: a notice.
+    if (!gone && !unloaded) logError({ source: 'run', ...(tooLong && { level: 'notice' as const }), message: `/v1 ${id}: ${why}`, userId: user.id });
+    const answer = tooLong ? apiError(why, 'invalid_request_error', 'context_length_exceeded') : apiError(why, 'server_error', 'model_failed');
     if (reply.raw.destroyed) externEnd('stopped');
     else externEnd('failed', why);
     if (send) {
       o.speech?.stop();
-      send(apiError(why, 'server_error', 'model_failed'));
+      send(answer);
       reply.raw.end();
       return;
     }
-    return reply.code(502).send(apiError(why, 'server_error', 'model_failed'));
+    return reply.code(tooLong ? 400 : 502).send(answer);
   }
   finished = true;
   now.finish();

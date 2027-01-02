@@ -235,26 +235,44 @@ export class FreshLines {
 
 /** R339: how much of the end must repeat before an outside call is stopped, and the longest piece that may repeat. */
 const STUCK_SPAN = 4000;
+/** R354: the same for a piece without letters: an empty map or table of zeros is honest code. */
+const STUCK_SPAN_NUMBERS = 12_000;
 const STUCK_PERIOD = 1000;
 /**
  * R339: for calls of outside programs, which mostly write code, where a few equal lines are normal: only when the last
- * 4000 characters are one piece over and over ("%f_%f_%f_…"). Gives the piece.
- * shortcut: a real table of over 4000 characters of the same value is stopped too; raise STUCK_SPAN if that happens.
+ * 4000 characters are one piece over and over ("%f_%f_%f_…"). Lines that differ anywhere, also in one number, never count.
+ * shortcut: over 4000 characters of the same line with words is stopped too; raise STUCK_SPAN if that happens.
  */
 export class StuckTail {
   private recent = '';
-  private since = 0;
+  /** Per period: how many characters at the end equal the one a period back. */
+  private run = new Int32Array(STUCK_PERIOD + 1);
+  private period = 0;
+  /** R354: how many characters at the end are a copy of what came just before: not sent on until it is clear they are no loop. */
+  held = 0;
+  /** The piece that repeats at the end. */
+  get piece(): string {
+    return this.held ? this.recent.slice(-this.period) : '';
+  }
+  /** Gives the piece once the end is stuck on it. */
   push(text: string): string | undefined {
-    this.recent = (this.recent + text).slice(-STUCK_SPAN);
-    if ((this.since += text.length) < 500 || this.recent.length < STUCK_SPAN) return undefined;
-    this.since = 0;
-    const s = this.recent;
-    for (let p = 1; p <= STUCK_PERIOD; p++) {
-      let i = s.length - 1;
-      while (i >= p && s.charCodeAt(i) === s.charCodeAt(i - p)) i--;
-      if (i < p) return s.slice(-p);
+    const s = (this.recent += text);
+    const run = this.run;
+    for (let n = s.length - text.length; n < s.length; n++) {
+      const c = s.charCodeAt(n);
+      this.held = 0;
+      for (let p = 1; p <= STUCK_PERIOD; p++) {
+        run[p] = p <= n && s.charCodeAt(n - p) === c ? run[p] + 1 : 0;
+        if (run[p] > this.held) {
+          this.held = run[p];
+          this.period = p;
+        }
+      }
     }
-    return undefined;
+    this.recent = s.slice(-STUCK_PERIOD);
+    const span = this.held + this.period;
+    if (!this.held || span < STUCK_SPAN) return undefined;
+    return span >= STUCK_SPAN_NUMBERS || /\p{L}/u.test(this.piece) ? this.piece : undefined;
   }
 }
 

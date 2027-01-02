@@ -35,7 +35,7 @@ beforeAll(async () => {
   id = skills.saveSkill(user as never, files()).skill.id;
 }, 60_000);
 const go = (a: Record<string, unknown>, now?: string, role = 'admin', more: object = {}) =>
-  m.skillRunTool({ user: { ...user, role } as never, chat, chatPictures: [], ...more, ...(now !== undefined && { now }) })[0].run({ skill: 'to-3d', job: 'Robot', ...a }, new AbortController().signal);
+  m.skillRunTool({ user: { ...user, role } as never, chat, chatPictures: [], answers: [m.YES_RUN, 'No'], ...more, ...(now !== undefined && { now }) })[0].run({ skill: 'to-3d', job: 'Robot', ...a }, new AbortController().signal);
 
 describe('the command', () => {
   it('fills in the places and never needs a shell', () => {
@@ -110,6 +110,15 @@ print('answer', open(os.environ['EYES'] + '/1.txt').read())
     for (const c of [`scripts/make.py outside PICTURE OUT "${outside.replace(/\\/g, '/')}"`, 'scripts/make.py code PICTURE OUT']) expect((await go({ command: c, job: 'eyes' }, 'go on', 'admin', more)).text).toContain('answer ERROR: ');
     expect(seen).toHaveLength(1);
     expect((await go({ command, job: 'eyes' }, 'go on')).text).toContain('nobody can look');
+  });
+  it('R357: a typed yes counts like the button, only as the answer to that question', async () => {
+    for (const t of ['yes', 'Ja', 'ja, is goed', 'doe maar', 'ok', m.YES_RUN]) expect(m.saysYes(t), t).toBe(true);
+    for (const t of ['no', 'yes but what do they do', 'ok, wait', 'ja, maar niet nu', 'ok?', 'make it red', 'yesterday']) expect(m.saysYes(t), t).toBe(false);
+    skills.saveSkill(user as never, files("print('typed yes')"), { replaceId: id });
+    const a = { command: 'scripts/make.py sides PICTURE OUT', picture: 'robot.png', job: 'typed' };
+    expect((await go(a, 'ja')).event).toBeTruthy(); // a yes before the question is none
+    expect((await go(a, 'ja', 'admin', { answers: ['Red', 'Blue'] })).event).toBeTruthy(); // nor one to another question
+    expect((await go(a, 'ja, is goed')).text).toContain('typed yes');
   });
   it('R356: a program asks the user; only their own words from a later message are a yes', async () => {
     const ASK = `import glob, json, os, sys

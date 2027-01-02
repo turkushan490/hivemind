@@ -24,6 +24,10 @@ import { loraLocked } from './loraCardStore.js';
 import { getChatModelSettings } from './chatModelSettings.js';
 
 export const YES_RUN = 'Yes, it may run';
+/** R357: a plain yes typed or spoken counts like the button; a yes with a question or a "but" in it does not. */
+const YES = /^(?:yes|yep|yeah|sure|ok(?:ay)?|go ahead|do it|ja|jawel|prima|goed|is goed|doe maar|ga maar|het mag)\b/i;
+const NOT_YES = /\?|\b(?:no|not|don'?t|but|wait|stop|first|nee|niet|geen|wacht|eerst)\b|(?<!doe |ga )\bmaar\b/i;
+export const saysYes = (t: string) => t.trim() === YES_RUN || (t.trim().length <= 60 && YES.test(t.trim()) && !NOT_YES.test(t));
 /** R356: the button under a question a program asks. */
 export const YES_STEP = 'Yes, go on';
 const PROGRAM = /^scripts\/[\w-]+\.py$/;
@@ -84,6 +88,8 @@ function sweep() {
 export interface SkillRunOpts extends KitOpts {
   /** The user's newest message, their own words (none: nobody is there to say yes). */
   now?: string;
+  /** R357: the buttons under the answer the user replies to. */
+  answers?: string[];
   /** Skills attached to this chat: their tool is offered at once, not only through the tool box. */
   attached?: string[];
   /** R346: the pictures the user sent last, when nothing was drawn after them (paths in the files folder). */
@@ -120,7 +126,6 @@ async function answerEyes(line: string, home: string, eyes: string, lookAt: NonN
   renameSync(temp, join(eyes, `${id}.txt`));
 }
 
-const asked = new Set<string>();
 
 export function skillRunTool(o: SkillRunOpts): AgentTool[] {
   const rows = () =>
@@ -155,12 +160,12 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
       for (const [p, b] of code) print.update(`${p}\0${b.length}\0`).update(b);
       const hash = print.digest('hex');
       const key = `skill.run.${row.id}`;
-      const question = `${o.chat.id}:${row.id}:${hash}`;
+      const pending = `skill.ask.${o.chat.id}.${row.id}`; // saved: an update of HiveMind between question and yes asked again
       if (getSetting(key) !== hash) {
-        if (asked.has(question) && (o.now ?? '').trim() === YES_RUN) setSetting(key, hash);
+        if (getSetting(pending) === hash && o.answers?.includes(YES_RUN) && saysYes(o.now ?? '')) setSetting(key, hash);
         else {
           if (o.now === undefined) throw new Error(`The user must first allow the skill "${row.name}" to run its programs, in a chat on the screen`);
-          asked.add(question);
+          setSetting(pending, hash);
           return {
             nothing: true,
             text: 'Nothing ran yet: the user is asked with buttons whether this skill may run its programs. Stop now; after the yes, give the same command again.',

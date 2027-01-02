@@ -167,6 +167,8 @@ export interface ProjectScope {
   sent?: string[];
   /** R346: the pictures the user sent last (this message or before it), when nothing was drawn after them. */
   lastSent?: string[];
+  /** R357: the buttons under the answer the user replies to. */
+  answers?: string[];
   /** R295: one of several parts of an answer: it cannot ask the user anything. */
   job?: boolean;
   /** R295: the found reference pictures the user sees now (a picture number no made picture has is one of these). */
@@ -4462,6 +4464,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       said: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText].join('\n').slice(-8000),
       saidList: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText],
       now: text,
+      ...(lastAssistant?.meta?.buttons?.length && { answers: lastAssistant.meta.buttons }),
       ...(input.message.images?.length && { sent: input.message.images.filter((p) => !/^(?:data|https?):/i.test(p)) }),
       lastSent: lastSentIn(input.history.filter((m) => m.id !== input.message.id), input.message.images),
       ...(input.job && { job: true }),

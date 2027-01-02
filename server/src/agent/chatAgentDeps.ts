@@ -69,6 +69,7 @@ import { matchLoras } from './picturePlan.js';
 import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
 import { chatTools, projectInScope, projectNowOf } from './chatTools.js';
+import { skillCallAfterYes } from './skillRun.js';
 import { mesh3dDep } from './mesh3dWire.js';
 import { candidatesOf, choose, noteReal, realScores, type WorkChoice, type WorkPick } from './bestModel.js';
 import { anyShapeReady, draftShape } from '../services/anyShape.js';
@@ -1274,6 +1275,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     chatArchive: { search: (ownerId, lock, q) => searchArchive(ownerId, lock, q), read: (ownerId, lock, id) => readArchived(ownerId, lock, id) },
     recall: recallFor,
     // R179: vault values in tool output are hidden before the model or the events get them.
+    skillCallAfterYes,
     tools: (o) =>
       withHelpers(o, redactTools(o.ownerId, chatTools({
         user: need(o.ownerId),

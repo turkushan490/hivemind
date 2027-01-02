@@ -167,6 +167,8 @@ export interface ProjectScope {
   sent?: string[];
   /** R346: the pictures the user sent last (this message or before it), when nothing was drawn after them. */
   lastSent?: string[];
+  /** R358: the id of the user's newest message. */
+  nowId?: string;
   /** R357: the buttons under the answer the user replies to. */
   answers?: string[];
   /** R295: one of several parts of an answer: it cannot ask the user anything. */
@@ -428,6 +430,8 @@ export interface ChatAgentDeps {
    */
   allowTool?(name: string): boolean;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
+  /** R358: the call of a skill that waited for the yes the user gives now. */
+  skillCallAfterYes?(chatId: string, buttons: string[] | undefined, now: string): Record<string, unknown> | undefined;
   tools?(o: { ownerId: string; chat: Chat; model: string; /** R318: chosen by hand: helpers stay on it too. */ pinned?: boolean; chatPictures: ChatPicture[]; hivebotUnlocked?: () => boolean; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> }; /** R197: a card shown while the tool still runs (the live workflow). */ onEvent?: (e: ChatEvent) => void }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
   projectPictures?(ownerId: string, scope: ProjectScope, lock?: 'locked' | 'unlocked'): { name: string; count: number } | undefined;
@@ -3587,8 +3591,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const factHits = recalled.filter((r) => r.source === 'fact' && r.why !== 'pictures');
     // Dictated (long, few periods) is only a hint to read carefully — never a reason to ask by itself.
     const dictated = !asked && looksDictated(text);
+    const skillCall = input.job || cont ? undefined : deps.skillCallAfterYes?.(chat.id, lastAssistant?.meta?.buttons, text);
     if (surePrompt) plan = { level: 'normal', action: 'answer', count: 1, intents: ['answer'], write: true, why: 'a prompt to write' };
     else if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
+    else if (skillCall) plan = { level: 'normal', action: 'answer', count: 1, intents: [], why: 'a yes to the skill' };
     else if (retry) plan = { level: 'normal', action: 'images', count: retry.prompts.length, why: retry.go ? 'going on with the pictures' : retry.anyway ? 'making them anyway, as asked' : 'trying another model or LoRA' };
     // R159: painted marks are a change of that 3D model, decided in code (no planner: its picture is no picture ask).
     else if (marks) plan = { level: 'normal', action: 'answer', count: 1, intents: [], why: THREE_D };
@@ -4464,6 +4470,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       said: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText].join('\n').slice(-8000),
       saidList: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText],
       now: text,
+      nowId: input.message.id,
       ...(lastAssistant?.meta?.buttons?.length && { answers: lastAssistant.meta.buttons }),
       ...(input.message.images?.length && { sent: input.message.images.filter((p) => !/^(?:data|https?):/i.test(p)) }),
       lastSent: lastSentIn(input.history.filter((m) => m.id !== input.message.id), input.message.images),
@@ -7581,6 +7588,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (answer) yield { type: 'token', text: answer };
             yield { type: 'watch', level: 'warn', note: `🧊 ${short} wrote the 3D model as text and did not make it — making it now` };
           }
+        }
+        // R358: the user said yes to the skill, and the model did not start it (it wrote the question once more): code gives the call.
+        if (!signal.aborted && skillCall && !toolsRan && toolByName.has('run_skill') && ![...calls.values()].some((c) => c.name === 'run_skill')) {
+          looped = false;
+          calls.clear();
+          calls.set(0, { id: `r358_${Date.now()}`, name: 'run_skill', arguments: JSON.stringify(skillCall) });
+          answer = answer.slice(0, answer.length - stepText.length);
+          stepText = '';
+          yield { type: 'redo', note: '' };
+          if (answer) yield { type: 'token', text: answer };
+          yield { type: 'watch', level: 'info', note: `🛠️ You said yes: starting ${String(skillCall.skill)}` };
         }
         // R217: it wants to end, or only wrote about building, while the user said to go on until it is right.
         if (!calls.size && keep3d()) {

@@ -901,7 +901,7 @@ export function chatTools(o: {
   // R89: real HiveMind skills (Skills tab), saved by the agent.
   tools.push(...skillTools({ user: o.user, chat }));
   // R340: a skill's own programs.
-  tools.push(...skillRunTool({ user, chat, chatPictures: o.chatPictures, now: o.scope?.now, ...(o.scope?.answers && { answers: o.scope.answers }), ...(o.scope?.lastSent?.length && { sent: o.scope.lastSent }), ...(o.lookAt && { lookAt: o.lookAt }), attached: (chat.attachments ?? []).filter((a) => a.kind === 'skill').map((a) => a.name), ...(o.onEvent && { onEvent: o.onEvent }) }));
+  tools.push(...skillRunTool({ user, chat, chatPictures: o.chatPictures, now: o.scope?.now, ...(o.scope?.nowId && { nowId: o.scope.nowId }), ...(o.scope?.answers && { answers: o.scope.answers }), ...(o.scope?.lastSent?.length && { sent: o.scope.lastSent }), ...(o.lookAt && { lookAt: o.lookAt }), attached: (chat.attachments ?? []).filter((a) => a.kind === 'skill').map((a) => a.name), ...(o.onEvent && { onEvent: o.onEvent }) }));
   tools.push(...moreTools({ user, chatId: chat.id, chatPictures: o.chatPictures, ...(o.scope && { references: () => o.scope?.references?.() }), project, ...(o.lookAt && { lookAt: o.lookAt }) }));
   // R179: the vault (vault_list, ask_secret, ssh_run): each tool checks the owner started this turn on his screen.
   tools.push(...vaultTools({ userId: user.id, chatId: chat.id }));

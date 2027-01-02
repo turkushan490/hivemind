@@ -85,9 +85,20 @@ function sweep() {
   }
 }
 
+/**
+ * R358: the user said yes to a question of a skill: the call that waits for that yes. A small model only wrote the question
+ * once more and nothing ran; now the chat gives this call itself when the model does not.
+ */
+export function skillCallAfterYes(chatId: string, buttons: string[] | undefined, now: string): Record<string, unknown> | undefined {
+  const saved = (buttons?.includes(YES_RUN) || buttons?.includes(YES_STEP)) && saysYes(now) && getSetting(`skill.call.${chatId}`);
+  return saved ? (JSON.parse(saved) as Record<string, unknown>) : undefined;
+}
+
 export interface SkillRunOpts extends KitOpts {
   /** The user's newest message, their own words (none: nobody is there to say yes). */
   now?: string;
+  /** R358: which message of the user this is: the same words twice ("yes", "yes") are two answers. */
+  nowId?: string;
   /** R357: the buttons under the answer the user replies to. */
   answers?: string[];
   /** Skills attached to this chat: their tool is offered at once, not only through the tool box. */
@@ -160,12 +171,15 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
       for (const [p, b] of code) print.update(`${p}\0${b.length}\0`).update(b);
       const hash = print.digest('hex');
       const key = `skill.run.${row.id}`;
+      // What goes on after the yes: this same call, without "make it again".
+      const waits = () => setSetting(`skill.call.${o.chat.id}`, JSON.stringify({ ...a, user_agreed: undefined, command: str(a.command, 'command').replace(/\s--again(?=\s|$)/g, '') }));
       const pending = `skill.ask.${o.chat.id}.${row.id}`; // saved: an update of HiveMind between question and yes asked again
       if (getSetting(key) !== hash) {
         if (getSetting(pending) === hash && o.answers?.includes(YES_RUN) && saysYes(o.now ?? '')) setSetting(key, hash);
         else {
           if (o.now === undefined) throw new Error(`The user must first allow the skill "${row.name}" to run its programs, in a chat on the screen`);
           setSetting(pending, hash);
+          waits();
           return {
             nothing: true,
             text: 'Nothing ran yet: the user is asked with buttons whether this skill may run its programs. Stop now; after the yes, give the same command again.',
@@ -221,7 +235,8 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
       const open = existsSync(askFile) ? (JSON.parse(readFileSync(askFile, 'utf8')) as { id: string; now: string }) : undefined;
       const plain = (s: unknown) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
       const words = plain(a.user_agreed);
-      const agreed = open && words && plain(o.now) !== open.now && plain(o.now).includes(words) ? open.id : undefined;
+      const turn = o.nowId ?? plain(o.now);
+      const agreed = open && turn !== open.now && ((words && plain(o.now).includes(words)) || (o.answers?.includes(YES_STEP) && saysYes(o.now ?? ''))) ? open.id : undefined;
       if (a.text_file && a.text_file !== 'TEXT') writeFileSync(join(home, 'text.txt'), String(a.text_file));
       const { program, args } = commandOf(str(a.command, 'the command'), programs, { ...(picture && { picture }), out, job: slug });
       const list = args.indexOf('--also'); // the model cannot know where they are: they are in the work folder already
@@ -299,7 +314,8 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
         return s.said;
       });
       if (ask && !r.code) {
-        writeFileSync(askFile, JSON.stringify({ id: ask.id, now: plain(o.now) }));
+        writeFileSync(askFile, JSON.stringify({ id: ask.id, now: turn }));
+        waits();
         return {
           nothing: true,
           text: `${said.length ? `It said:\n${said.slice(-25).join('\n')}\n\n` : ''}The program asks the user:\n${ask.question}\n\nThe user sees this question${shots.length ? ', the picture' : ''} and the buttons. Stop now and wait for the answer. After a yes: give the next step, with user_agreed. Otherwise: this step again with --again, and what must be different in --text.`,

@@ -120,6 +120,24 @@ print('answer', open(os.environ['EYES'] + '/1.txt').read())
     expect((await go(a, 'ja', 'admin', { answers: ['Red', 'Blue'] })).event).toBeTruthy(); // nor one to another question
     expect((await go(a, 'ja, is goed')).text).toContain('typed yes');
   });
+  it('R358: after the yes the same call waits, and "yes" twice is two answers', async () => {
+    skills.saveSkill(user as never, files(`import json, os, sys
+if os.environ.get('AGREED') != 'q1':
+    print('ASK', json.dumps({'id': 'q1', 'question': 'Right?'})); raise SystemExit(0)
+print('second step')
+`), { replaceId: id });
+    const a = { command: 'scripts/make.py start PICTURE OUT --again --name x', picture: 'robot.png', job: 'twice' };
+    await go(a, 'make it', 'admin', { nowId: 'm1' });
+    expect(m.skillCallAfterYes((chat as { id: string }).id, [m.YES_RUN, 'No'], 'no')).toBeUndefined();
+    expect(m.skillCallAfterYes((chat as { id: string }).id, ['Red'], 'yes')).toBeUndefined();
+    const next = m.skillCallAfterYes((chat as { id: string }).id, [m.YES_RUN, 'No'], 'yes')!;
+    expect(next).toMatchObject({ skill: 'to-3d', job: 'twice', command: 'scripts/make.py start PICTURE OUT --name x' });
+    const q = await go(next, 'yes', 'admin', { nowId: 'm2' });
+    expect(q.event).toMatchObject({ question: 'Right?' });
+    const buttons = [m.YES_STEP, 'No, something must be different'];
+    expect((await go(next, 'yes', 'admin', { nowId: 'm2', answers: buttons })).event).toBeTruthy(); // the same message is no new answer
+    expect((await go(m.skillCallAfterYes((chat as { id: string }).id, buttons, 'yes')!, 'yes', 'admin', { nowId: 'm3', answers: buttons })).text).toContain('second step');
+  });
   it('R356: a program asks the user; only their own words from a later message are a yes', async () => {
     const ASK = `import glob, json, os, sys
 step, pic, out = sys.argv[1:4]

@@ -111,6 +111,33 @@ print('answer', open(os.environ['EYES'] + '/1.txt').read())
     expect(seen).toHaveLength(1);
     expect((await go({ command, job: 'eyes' }, 'go on')).text).toContain('nobody can look');
   });
+  it('R356: a program asks the user; only their own words from a later message are a yes', async () => {
+    const ASK = `import glob, json, os, sys
+step, pic, out = sys.argv[1:4]
+print('pictures', len(glob.glob(out + '/work/also/*')), 'args', len(sys.argv))
+if os.environ.get('AGREED') != 'seen-1':
+    open(out + '/sides.png', 'wb').write(open(pic, 'rb').read())
+    print('ASK', json.dumps({'id': 'seen-1', 'question': 'Is this right?'}))
+    raise SystemExit(0)
+print('goes on')
+`;
+    skills.saveSkill(user as never, files(ASK), { replaceId: id });
+    const folder = await import('../src/services/chatFolder.js');
+    const sent = ['one', 'two'].map((n) => folder.saveInChatFolder('a1', chat, `${n}.png`, Buffer.concat([PNG, Buffer.from(n)]), { sub: 'made' }));
+    const a = { command: 'scripts/make.py sides PICTURE OUT --also two.png', job: 'asks' };
+    const more = { sent };
+    await go(a, 'make these', 'admin', more);
+    const q = await go(a, m.YES_RUN, 'admin', more);
+    expect(q.event).toMatchObject({ type: 'ask', buttons: [m.YES_STEP, 'No, something must be different'] });
+    expect((q.event as { question: string }).question).toMatch(/!\[sides.*\]\(.*\)\s+Is this right\?/);
+    expect(q.text).toContain('pictures 1 args 4');
+    // Not in the same message, not with words the user never said, not without any.
+    for (const [words, now] of [[m.YES_RUN, m.YES_RUN], ['yes', 'make the hair red'], [undefined, 'ja hoor']]) expect((await go({ ...a, user_agreed: words }, now, 'admin', more)).event).toBeTruthy();
+    const r = await go({ ...a, user_agreed: 'ja, is goed' }, 'Ja, is  goed zo', 'admin', more);
+    expect(r.event).toBeUndefined();
+    expect(r.text).toContain('goes on');
+    await expect(go({ ...a, command: 'scripts/make.py sides PICTURE OUT --lora secret.safetensors:0.8' }, 'go', 'admin', more)).rejects.toThrow(/There is no LoRA "secret.safetensors"/);
+  });
   it('its text names the tool, not pages of Python', () => {
     const text = skills.skillsForRun(user as never).load('to-3d')!;
     expect(text).toContain('run_skill');

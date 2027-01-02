@@ -5,6 +5,7 @@
 // says how far it is, has a time limit and a size limit, and fetches the GLB plus a few rendered views over the API.
 import { randomInt } from 'node:crypto';
 import { CHAT_FILE_MAX } from '@hivemind/shared';
+import { comfyClient } from './usageLog.js';
 
 export type Mesh3dQuality = 'draft' | 'good';
 type Link = [string, number];
@@ -309,7 +310,7 @@ export async function runMesh3d(o: Mesh3dRunOpts): Promise<Mesh3dRun> {
     } else input = { image: await upload(o.picture ?? o.views!.front, 'picture') };
     const graph = mesh3dGraph({ input, files: support.files!, quality: o.quality, seed, prefix: `hivemind3d/m${seed}`, upsample });
     const queued = await json<{ prompt_id?: string; node_errors?: unknown; error?: unknown }>(
-      await f(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-3d' }), signal: o.signal }),
+      await f(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: comfyClient('hivemind-3d') }), signal: o.signal }),
       'prompt',
     );
     if (!queued.prompt_id) throw new Error(`ComfyUI refused the 3D job: ${JSON.stringify(queued.node_errors ?? queued.error).slice(0, 400)}`);

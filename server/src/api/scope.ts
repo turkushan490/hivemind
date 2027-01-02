@@ -45,6 +45,8 @@ const SCOPED_ROUTES = new Set([
   'GET /v1/jobs/:id',
   'POST /v1/jobs/:id/stop',
   'GET /v1/jobs/:id/files/:name',
+  'GET /comfy/*',
+  'POST /comfy/*',
   // Skills: may be listed (and used in runs), never changed.
   'GET /api/skills',
   // Background jobs it started (its own user's).

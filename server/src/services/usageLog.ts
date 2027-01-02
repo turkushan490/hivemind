@@ -6,6 +6,7 @@ import type { User } from '../api/auth.js';
 import { now } from '../clock.js';
 import { db } from '../db/index.js';
 import type { ProviderAdapter } from '../providers/types.js';
+import { comfyReport } from './comfyMeter.js';
 import { currentUse } from './modelUse.js';
 import { COMPARE, EUR_PER_USD } from './pricing.js';
 import { isTestUser } from './testUserId.js';
@@ -27,6 +28,13 @@ const als = new AsyncLocalStorage<UsageFor>();
 export const usageFromHere = (u: UsageFor) => als.enterWith(u);
 /** Every model call inside `fn` is for this; a workflow a chat or program started stays with that chat or program. */
 export const usageAs = <T>(u: UsageFor, fn: () => T): T => (als.getStore() ? fn() : als.run(u, fn));
+/** Like usageAs, but whatever started it: a queue that goes on by itself works for somebody else than who woke it. */
+export const usageOnly = <T>(u: UsageFor, fn: () => T): T => als.run(u, fn);
+/** R356: the client name of a ComfyUI job, with for whom it is: comfyMeter.ts reads that back. */
+export const comfyClient = (by: string): string => {
+  const u = als.getStore();
+  return u && u.kind !== 'own' && !isTestUser(u.ownerId) ? [by, u.kind, u.ownerId, u.name ?? ''].join('|') : by;
+};
 /** The external chat of this API call, known once it is stored. */
 export const usageRef = (ref: string) => {
   const u = als.getStore();
@@ -181,6 +189,7 @@ export function usageReport(user: User, days: number, everyone: boolean): UsageR
     days,
     compare: COMPARE,
     eurPerUsd: EUR_PER_USD,
+    comfy: comfyReport(user, first.getTime(), everyone),
     byDay: list,
     groups: [...groups.values()].map((g) => {
       const items = [...g.items.values()].sort((a, b) => size(b) - size(a));

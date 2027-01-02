@@ -111,7 +111,9 @@ export function jobRoutes(app: FastifyInstance) {
   app.put('/api/tokens/:id/may', { preHandler: requireUser }, async (req, reply) => {
     if (req.user!.tokenId) return reply.code(403).send({ error: 'Log in with the browser to change what a key may do' });
     const may = (req.body as { may?: unknown } | undefined)?.may;
-    if (!Array.isArray(may) || may.some((k) => !JOB_KINDS.includes(k))) return reply.code(400).send({ error: `Send may as a list of: ${JOB_KINDS.join(', ')}` });
+    // R356: 'comfyui' = its own ComfyUI work, passed on (api/comfy.ts).
+    const kinds: string[] = [...JOB_KINDS, 'comfyui'];
+    if (!Array.isArray(may) || may.some((k) => !kinds.includes(k))) return reply.code(400).send({ error: `Send may as a list of: ${kinds.join(', ')}` });
     if (!db.prepare('UPDATE api_tokens SET may = ? WHERE id = ? AND user_id = ?').run([...new Set(may)].join(','), idOf(req), req.user!.id).changes) return reply.code(404).send({ error: 'No such token' });
     return { ok: true };
   });

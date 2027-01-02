@@ -1,6 +1,7 @@
 import type { ModelInfo } from '@hivemind/shared';
 import { randomUUID } from 'node:crypto';
 import { checkResponse, ProviderError, type GeneratedImage, type ImageRequest, type ProviderAdapter, type ProviderConfig } from './types.js';
+import { comfyClient } from '../services/usageLog.js';
 
 /** Sensible defaults per model family: distilled/turbo models want few steps and low guidance. */
 function defaults(model: string) {
@@ -145,11 +146,11 @@ export function comfyAdapter(cfg: ProviderConfig): ProviderAdapter & { loras(): 
     },
 
     async image(req, signal, onProgress): Promise<GeneratedImage[]> {
-      const clientId = randomUUID();
+      const clientId = comfyClient(`hivemind-${randomUUID()}`);
       // Live step progress over ComfyUI's websocket; the result itself is read from /history.
       let ws: WebSocket | undefined;
       try {
-        ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws?clientId=${clientId}`);
+        ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws?clientId=${encodeURIComponent(clientId)}`);
         ws.onmessage = (m) => {
           if (typeof m.data !== 'string') return;
           const msg = JSON.parse(m.data) as { type: string; data: { value?: number; max?: number } };

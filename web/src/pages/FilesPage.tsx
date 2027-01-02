@@ -4,6 +4,8 @@ import { api } from '../api';
 import { AnswerView, fileUrl, SitePreview } from '../components/AnswerView';
 import { toast } from '../notify';
 import { useOnUnlockFlip, useUnlock } from '../unlock';
+import { countBy, filterFiles, FROM, fromOf, sortFiles, SORTS, TYPES, typeOf, type FileFrom, type FileSort, type FileType } from '../fileFilter';
+import { useStored } from '../stored';
 
 interface FileEntry {
   path: string;
@@ -27,10 +29,14 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [q, setQ] = useState('');
   const [owner, setOwner] = useState('');
+  const [type, setType] = useState<FileType | ''>('');
+  const [from, setFrom] = useState<FileFrom | ''>('');
+  const [sort, setSort] = useStored<FileSort>('files.sort', 'new');
   const [open, setOpen] = useState<FileEntry | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(0);
+  const [rows, setRows] = useState(300);
 
   const load = () => api<FileEntry[]>('/api/files', { quiet: true }).then(setFiles).catch(() => {});
   useEffect(() => {
@@ -70,7 +76,21 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
   };
 
   const owners = [...new Set(files.map((f) => f.owner ?? ''))].sort();
-  const shown = files.filter((f) => f.path.toLowerCase().includes(q.toLowerCase()) && (!isAdmin || !owner || (owner === '-' ? !f.owner : f.owner === owner)));
+  const found = filterFiles(files, { q }).filter((f) => !isAdmin || !owner || (owner === '-' ? !f.owner : f.owner === owner));
+  const shown = sortFiles(filterFiles(found, { type, from }), sort);
+  // R356: the numbers follow the other choice, so a button never leads to an empty list without saying so.
+  const perFrom = countBy(filterFiles(found, { type }), fromOf);
+  const perType = countBy(filterFiles(found, { from }), typeOf);
+  const chips = <K extends string>(name: string, all: { id: K; label: string; icon: string }[], count: Map<K, number>, on: K | '', pick: (v: K | '') => void) => (
+    <div className="flex flex-wrap gap-1.5" role="group" aria-label={name}>
+      {[{ id: '' as const, label: 'Everything', icon: '' }, ...all.filter((x) => count.has(x.id) || x.id === on)].map((x) => (
+        <button key={x.id} aria-pressed={on === x.id} onClick={() => pick(x.id)} className={`min-h-9 rounded-md border px-2.5 text-xs ${on === x.id ? 'border-indigo-400 bg-indigo-500/20 text-white' : 'border-[#30363d] text-slate-400 hover:text-white'}`}>
+          {x.icon} {x.label}
+          {x.id && <span className="ml-1 text-slate-500 tabular-nums">{count.get(x.id) ?? 0}</span>}
+        </button>
+      ))}
+    </div>
+  );
   // Hidden files (unlock mode) get their own section, never mixed into the normal list.
   const lockedShown = shown.filter((f) => f.hidden);
   const normalShown = shown.filter((f) => !f.hidden);
@@ -130,7 +150,16 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
               ))}
             </Select>
           )}
+          <Select className="input w-auto" value={sort} onChange={(e) => setSort(e.target.value as FileSort)} title="Sort by">
+            {SORTS.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </Select>
         </div>
+        {chips('Made in', FROM, perFrom, from, setFrom)}
+        {chips('Kind of file', TYPES, perType, type, setType)}
         {lockedShown.length > 0 && (
           <div className="card max-h-[40vh] space-y-0.5 overflow-y-auto border-amber-700/60 p-1">
             <p className="px-2 py-1 text-xs font-semibold text-amber-300">🔒 Unlocked files ({lockedShown.length}): only you, only while unlocked</p>
@@ -138,8 +167,13 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
           </div>
         )}
         <div className="card max-h-[60vh] space-y-0.5 overflow-y-auto p-1">
-          {normalShown.length === 0 && <p className="p-3 text-sm text-slate-500">No files yet.</p>}
-          {normalShown.map(row)}
+          {normalShown.length === 0 && <p className="p-3 text-sm text-slate-500">{files.length ? 'No files with this choice.' : 'No files yet.'}</p>}
+          {normalShown.slice(0, rows).map(row)}
+          {normalShown.length > rows && (
+            <button className="btn-ghost w-full" onClick={() => setRows(rows + 300)}>
+              Show more ({normalShown.length - rows})
+            </button>
+          )}
         </div>
       </div>
 

@@ -14,6 +14,7 @@ import { writeUnique } from '../services/files.js';
 import { allowedFor } from '../services/access.js';
 import { txt2imgWorkflow } from '../providers/comfyui.js';
 import { familyOf, matchLoras, type LoraEntry } from './picturePlan.js';
+import { comfyClient } from '../services/usageLog.js';
 /** R188b: room a picture job asks for on ComfyUI's card (an SDXL / FLUX.2 Klein render). */
 const PICTURE_ROOM = 8 * 1024 ** 3;
 
@@ -378,7 +379,7 @@ export async function makeImages(o: {
       const jobs: { id: string; i: number; submitted: number; seed: number; graph: unknown }[] = [];
       const submit = async (graph: unknown) => {
         const queued = await json<{ prompt_id?: string; error?: unknown; node_errors?: unknown }>(
-          await fetch(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-chat' }), signal: o.signal }),
+          await fetch(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: comfyClient('hivemind-chat') }), signal: o.signal }),
           'prompt',
         );
         if (!queued.prompt_id) throw new Error(`ComfyUI refused the picture job: ${JSON.stringify(queued.node_errors ?? queued.error).slice(0, 300)}`);

@@ -1563,6 +1563,20 @@ export interface UsageReport {
   /** Every day of the period, without HiveMind's own work. */
   byDay: (UsageCount & { day: string; cost: number })[];
   groups: { key: string; kind: 'chat' | 'hivebot' | 'api' | 'workflow' | 'own'; label: string; apiKey?: string; items: UsageItem[]; /** Only the days it was used. */ byDay: UsageReport['byDay'] }[];
+  comfy: ComfyUsage;
+}
+/** R356: what ComfyUI made on the own card, and what that would have cost online. */
+export interface ComfyUsage {
+  /** Counted from this moment (ms); undefined when nothing was counted yet. */
+  since?: number;
+  /** USD per thing made online. */
+  price: { picture: number; cutout: number; model3d: number };
+  /** The graphics card while it works, and euro per kWh. */
+  watts: number;
+  kwh: number;
+  eurPerUsd: number;
+  /** through: a program's own ComfyUI job sent by way of HiveMind; direct: sent straight to ComfyUI. worth is in USD. */
+  rows: { source: 'chat' | 'hivebot' | 'api' | 'workflow' | 'through' | 'direct'; name: string; kind: 'picture' | 'cutout' | 'model3d' | 'video' | 'music' | 'other'; model: string; jobs: number; made: number; failed: number; ms: number; worth: number }[];
 }
 
 export * from './chat.js';

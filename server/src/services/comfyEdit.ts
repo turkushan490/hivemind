@@ -8,6 +8,7 @@ import { baseUrlOf, comfyError } from '../agent/chatImages.js';
 import { withHostLock } from '../engine/run.js';
 import { makeRoomForComfy, withComfyRoom } from './comfyRoom.js';
 import { talkActive } from './gpuPriority.js';
+import { comfyClient } from './usageLog.js';
 
 type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>;
 const ROOM = 3 * 1024 ** 3;
@@ -53,7 +54,7 @@ export async function runEdit(o: { base: string; want: 'mask' | 'bigger'; png: B
   const up = (await (await ok(await f(`${o.base}/upload/image`, { method: 'POST', body: fd, signal: o.signal }), 'upload')).json()) as { name: string };
   graph.load.inputs.image = up.name;
   const post = (path: string, body: unknown, signal?: AbortSignal) => f(`${o.base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...(signal && { signal }) });
-  const { prompt_id: id } = (await (await ok(await post('/prompt', { prompt: graph, client_id: 'hivemind-chat' }, o.signal), 'prompt')).json()) as { prompt_id?: string };
+  const { prompt_id: id } = (await (await ok(await post('/prompt', { prompt: graph, client_id: comfyClient('hivemind-chat') }, o.signal), 'prompt')).json()) as { prompt_id?: string };
   if (!id) throw new Error('ComfyUI refused the picture job');
   try {
     for (const until = Date.now() + 5 * 60_000; ; ) {

@@ -23,6 +23,7 @@ const MAKES = [
   ['picture', 'pictures'],
   ['music', 'music'],
   ['model3d', '3D models'],
+  ['comfyui', 'its own ComfyUI work, through HiveMind'],
 ] as const;
 
 const list = (s: string) =>

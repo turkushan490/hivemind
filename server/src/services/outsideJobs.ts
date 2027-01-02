@@ -277,7 +277,8 @@ async function one(r: Row, more: boolean) {
     const user = userOf(r);
     if (!user) throw new Error('The key of this job was removed');
     if (r.tries >= 3) throw new Error('HiveMind stopped three times during this job, so it is not tried again');
-    const made = await makers[r.kind]({ user, input: JSON.parse(r.input) as Input, signal: stop.signal, note, more });
+    const { usageOnly } = await import('./usageLog.js');
+    const made = await usageOnly({ kind: 'api', ownerId: r.owner_id, name: r.client, ...(r.token_id && { tokenId: r.token_id }) }, () => makers[r.kind]({ user, input: JSON.parse(r.input) as Input, signal: stop.signal, note, more }));
     const { writeUnique } = await import('./files.js');
     const files = made.map((m) => ({ name: m.name, path: writeUnique(`outside-jobs/${r.id}/${m.name}`, m.data, r.owner_id), bytes: m.data.length }));
     end('done', files);

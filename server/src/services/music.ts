@@ -12,6 +12,7 @@ import { gpuFreerFor, resolverFor } from '../api/providers.js';
 import { withHostLock } from '../engine/run.js';
 import { makeRoomForComfy, withComfyRoom } from './comfyRoom.js';
 import { talkActive } from './gpuPriority.js';
+import { comfyClient } from './usageLog.js';
 
 const RATE = 48_000;
 /** The model file is 10 GB; ComfyUI loads its parts one after another. */
@@ -192,7 +193,7 @@ export async function runMusic(base: string, graph: unknown, signal: AbortSignal
     return (text ? JSON.parse(text) : {}) as T;
   };
   const post = (path: string, body: unknown, s = signal) => ask<{ prompt_id: string }>(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: s });
-  const { prompt_id: id } = await post('/prompt', { prompt: graph, client_id: 'hivemind-music' });
+  const { prompt_id: id } = await post('/prompt', { prompt: graph, client_id: comfyClient('hivemind-music') });
   const MAX_MS = 15 * 60_000;
   let until = Date.now() + MAX_MS;
   let said = -1;

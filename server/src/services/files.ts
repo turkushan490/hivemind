@@ -203,13 +203,14 @@ export function listFiles(u: FileUser): FileEntry[] {
     return all || o?.owner_id === u.id;
   };
   // Projects have their own page (and can hold thousands of files).
-  const out = walkFiles(3000, (p) => !p.startsWith('projects/') && sees(p));
+  // R356: ComfyUI's pictures come in by the thousand: the cap is on the newest, not on the first folders.
+  const out = walkFiles(50_000, (p) => !p.startsWith('projects/') && sees(p)).sort((a, b) => b.modified.localeCompare(a.modified)).slice(0, 5000);
   for (const f of out) {
     const o = owners.get(f.path);
     if (o?.hidden) f.hidden = true;
     if (all && o?.owner_id) Object.assign(f, { ownerId: o.owner_id, owner: o.username ?? o.owner_id });
   }
-  return out.sort((a, b) => b.modified.localeCompare(a.modified));
+  return out;
 }
 
 /** Writes a file without overwriting: "x.md" becomes "x (2).md" when taken. Returns the path used; ownerId owns it. */

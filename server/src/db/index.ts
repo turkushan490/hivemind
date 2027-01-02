@@ -995,6 +995,25 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE error_log ADD COLUMN ref TEXT;
   ALTER TABLE error_log ADD COLUMN solved_at TEXT;
   `,
+  // R356: every job ComfyUI did (ms is empty until it is finished); files only for jobs sent through HiveMind.
+  `
+  CREATE TABLE comfy_log (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL,
+    ms INTEGER,
+    ok INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'other',
+    model TEXT NOT NULL DEFAULT '',
+    made INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    owner_id TEXT,
+    token_id TEXT,
+    files TEXT NOT NULL DEFAULT '[]'
+  );
+  CREATE INDEX comfy_log_at ON comfy_log(at);
+  CREATE INDEX comfy_log_token ON comfy_log(token_id);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

@@ -144,6 +144,7 @@ const { nightTick } = await import('./services/nightWork.js');
 (await import('./services/keepWarm.js')).startKeepWarm();
 // ComfyUI on a leash (rollout R3b): an idle ComfyUI lets go of its GPU memory after a few minutes.
 (await import('./services/comfyLeash.js')).startComfyLeash();
+(await import('./services/comfyMeter.js')).startComfyMeter();
 // R92: a model loaded partly on the CPU (the GPU was full then) moves fully onto the GPU once VRAM is free, between requests.
 (await import('./services/gpuWatcher.js')).startGpuWatcher();
 // R188: conversation first on the GPU, idle models make room (settings, log line, "Paused …" notes).

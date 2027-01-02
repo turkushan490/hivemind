@@ -16,12 +16,16 @@ import { talkActive } from '../services/gpuPriority.js';
 import { readOwnFile } from '../services/files.js';
 import { chownTree, sandboxDir, sandboxUser } from '../services/sandbox.js';
 import { skillFileData } from '../services/skills.js';
-import { boxTool as t, fileKit, type KitOpts, nameFrom, PYTHON, S, str } from './boxKit.js';
+import { comfyClient } from '../services/usageLog.js';
+import { boxTool as t, fileKit, fileLink, type KitOpts, nameFrom, PYTHON, S, str } from './boxKit.js';
 import type { AgentTool } from './chatAgent.js';
 import { baseUrlOf, freeComfy } from './chatImages.js';
+import { loraLocked } from './loraCardStore.js';
 import { getChatModelSettings } from './chatModelSettings.js';
 
 export const YES_RUN = 'Yes, it may run';
+/** R356: the button under a question a program asks. */
+export const YES_STEP = 'Yes, go on';
 const PROGRAM = /^scripts\/[\w-]+\.py$/;
 /** Hours: a 3D model from one picture with every side repainted takes long on a busy card. */
 const RUN_MS = 4 * 3600_000;
@@ -130,6 +134,8 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
       job: { type: 'string', description: 'Short name of the thing that is made. The same name = the same work folder: keep it for every step.' },
       command: { type: 'string', description: 'For example: scripts/make.py sides PICTURE OUT --name robot --kind object --text "a small robot"' },
       picture: { type: 'string', description: 'Leave it out for the picture the user sent. Otherwise the number of a picture made in this chat, or the name of a picture file (first step only)' },
+      user_agreed: { type: 'string', description: 'Only when the program asked the user something and the newest message of the user says yes to it: the exact words they said yes with. Never your own words.' },
+      add_pictures: { type: 'boolean', description: 'true = the pictures the user sent now show the same thing from other sides: they are added to the work that is there' },
       text_file: { type: 'string', description: 'Text the command needs as a file: use TEXT in the command for it, for example --look TEXT' },
     },
     ['skill', 'job', 'command'],
@@ -170,7 +176,7 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
       const base = join(sandboxDir, `skill-${nameFrom(o.chat.id, 'chat')}-${nameFrom(row.name, 'skill').slice(0, 30)}-${slug}`);
       const named = String(a.picture ?? '').trim().replace(/^picture\s+/i, '');
       const nr = Number(/^(?:picture|image|pic)?[-_ ]?(\d+)$/i.exec(named)?.[1] ?? NaN);
-      const mine = PICTURE.test(named) ? undefined : o.sent?.[(Number.isNaN(nr) ? 1 : nr) - 1];
+      const mine = PICTURE.test(named) || a.add_pictures === true ? undefined : o.sent?.[(Number.isNaN(nr) ? 1 : nr) - 1];
       const started = (h: string) => existsSync(join(h, 'picture.txt'));
       const pic = mine ? readOwnFile(o.user, mine, { run: true }) : named ? fileKit(o).picture(named) : !started(base) && o.chatPictures.length === 1 ? fileKit(o).picture(o.chatPictures[0].n) : undefined;
       let home = base;
@@ -197,8 +203,26 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
         writeFileSync(picture, pic);
         writeFileSync(join(home, 'picture.txt'), picture);
       }
+      // R356: the other pictures the user sent: the program sees which side each one shows.
+      const also = (o.sent ?? []).filter((p) => p !== mine).map((p) => readOwnFile(o.user, p, { run: true }));
+      const main = picture && readFileSync(picture);
+      for (const b of also) {
+        if (main && b.equals(main)) continue;
+        mkdirSync(join(out, 'work', 'also'), { recursive: true });
+        writeFileSync(join(out, 'work', 'also', `${createHash('sha1').update(b).digest('hex').slice(0, 10)}.${b.toString('latin1', 1, 4) === 'PNG' ? 'png' : b[0] === 0xff ? 'jpg' : 'webp'}`), b);
+      }
+      // A question of the program counts as answered only with the user's own words, from a message after the question.
+      const askFile = join(home, 'ask.json');
+      const open = existsSync(askFile) ? (JSON.parse(readFileSync(askFile, 'utf8')) as { id: string; now: string }) : undefined;
+      const plain = (s: unknown) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const words = plain(a.user_agreed);
+      const agreed = open && words && plain(o.now) !== open.now && plain(o.now).includes(words) ? open.id : undefined;
       if (a.text_file && a.text_file !== 'TEXT') writeFileSync(join(home, 'text.txt'), String(a.text_file));
       const { program, args } = commandOf(str(a.command, 'the command'), programs, { ...(picture && { picture }), out, job: slug });
+      const list = args.indexOf('--also'); // the model cannot know where they are: they are in the work folder already
+      if (list >= 0) args.splice(list, 1 + [...args.slice(list + 1), '--'].findIndex((w) => w.startsWith('--')));
+      const lora = (args[args.indexOf('--lora') + 1] ?? '').replace(/:[\d.]+$/, '');
+      if (args.includes('--lora') && o.chat.lock !== 'unlocked' && loraLocked(o.user.id, lora)) throw new Error(`There is no LoRA "${lora}"`);
       const argv = args.map((w) => (w === 'TEXT' ? join(home, 'text.txt') : w));
       if (user) chownTree(home, user.uid, user.gid);
 
@@ -217,15 +241,18 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
       const python = PYTHON();
       const before = new Map(files(out, () => false).map((f) => [f, statSync(join(out, f)).mtimeMs]));
       const said: string[] = [];
+      let ask = undefined as { id: string; question: string } | undefined;
       const threads = String(Math.max(2, Math.min(8, Math.floor(availableParallelism() / 4))));
       const r = await child(python, ['-B', join(src, program), ...argv], {
         cwd: out,
         env: {
           PATH: process.env.PATH, HOME: join(home, 'home'), TMPDIR: join(home, 'home'), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', OMP_NUM_THREADS: threads, OPENBLAS_NUM_THREADS: threads,
           ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
-          ...(provider && { COMFY: baseUrlOf(providerId!) }),
+          ...(provider && { COMFY: baseUrlOf(providerId!), COMFY_CLIENT: comfyClient('hivemind-skill') }),
           ...(blender && { BLENDER: blender }),
           ...(o.lookAt && { EYES: eyes }),
+          ...(o.now !== undefined && { ASKS: '1' }),
+          ...(agreed && { AGREED: agreed }),
         },
         signal,
         ms: RUN_MS,
@@ -234,6 +261,15 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
           if (o.lookAt && l.startsWith('EYES ')) {
             o.onEvent?.({ type: 'status', text: 'The skill looks at its pictures' });
             void answerEyes(l, home, eyes, o.lookAt, signal).catch(() => {});
+            return;
+          }
+          if (l.startsWith('ASK ')) {
+            try {
+              const q = JSON.parse(l.slice(4)) as { id?: unknown; question?: unknown };
+              if (q.id && q.question) ask = { id: String(q.id), question: String(q.question).slice(0, 2000) };
+            } catch {
+              /* not a question */
+            }
             return;
           }
           const line = l.trim().replaceAll(`${out}/`, '').replaceAll(out, 'OUT').slice(0, 300);
@@ -257,6 +293,15 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
         if (PICTURE.test(f)) shots.push(s.rel);
         return s.said;
       });
+      if (ask && !r.code) {
+        writeFileSync(askFile, JSON.stringify({ id: ask.id, now: plain(o.now) }));
+        return {
+          nothing: true,
+          text: `${said.length ? `It said:\n${said.slice(-25).join('\n')}\n\n` : ''}The program asks the user:\n${ask.question}\n\nThe user sees this question${shots.length ? ', the picture' : ''} and the buttons. Stop now and wait for the answer. After a yes: give the next step, with user_agreed. Otherwise: this step again with --again, and what must be different in --text.`,
+          event: { type: 'ask' as const, question: `${shots.map((s) => `![${basename(s)}](${fileLink(s)})`).join('\n\n')}\n\n${ask.question}`.trim(), buttons: [YES_STEP, 'No, something must be different'] },
+          ...(shots.length && { shots: shots.slice(0, 8) }),
+        };
+      }
       const why = r.code ? r.err.trim().split('\n').slice(-3).join(' ').slice(-500) || `it stopped with code ${r.code}` : '';
       return {
         ...(r.code !== 0 && { failed: true }),

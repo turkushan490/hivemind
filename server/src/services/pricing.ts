@@ -56,6 +56,11 @@ export const COMPARE = [
 ].map((c) => ({ ...c, ...PRICES[c.id] }));
 /** shortcut: the ECB rate of 2026-12-31, good enough for an estimate; update it with the prices. */
 export const EUR_PER_USD = 0.945;
+/** R356: USD for the same thing made online (bfl.ai FLUX.2 klein 9B, fal.ai Trellis 2 at 1024 and background removal, 2027-01-02). Music and video: no price found. */
+export const COMFY_PRICE = { picture: 0.015, cutout: 0.01, model3d: 0.3 };
+/** shortcut: the 3080 at its power limit and a usual Dutch price; a setting when somebody wants their own. */
+export const GPU_WATTS = 370;
+export const EUR_PER_KWH = 0.27;
 
 const KEYS = Object.keys(PRICES).sort((a, b) => b.length - a.length);
 

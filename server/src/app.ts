@@ -25,6 +25,7 @@ import { engineRoutes } from './api/engines.js';
 import { robotRoutes } from './api/robots.js';
 import { hivebotChatRoutes } from './api/hivebotChats.js';
 import { externRoutes } from './api/extern.js';
+import { comfyRoutes } from './api/comfy.js';
 import { jobRoutes } from './api/jobs.js';
 import { hivebotToolRoutes } from './api/hivebotTools.js';
 import { chatJobRoutes } from './api/chatJobs.js';
@@ -207,6 +208,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   t3Routes(app);
   chatsRoutes(app);
   jobRoutes(app); // R338: pictures, music and 3D for programs
+  app.register(comfyRoutes); // R356: ComfyUI through HiveMind
   externRoutes(app); // R320: what outside programs asked through /v1
   shareRoutes(app);
 
@@ -221,7 +223,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
     // Single-page app: page routes get index.html; a missing file (old script after an update) is a real 404.
     app.setNotFoundHandler((req, reply) => {
       const path = req.url.split('?')[0];
-      if (path.startsWith('/api/') || path.startsWith('/v1/') || /\.[a-z0-9]+$/i.test(path)) return reply.code(404).send({ error: 'Not found' });
+      if (path.startsWith('/api/') || path.startsWith('/v1/') || path.startsWith('/comfy/') || /\.[a-z0-9]+$/i.test(path)) return reply.code(404).send({ error: 'Not found' });
       return reply.header('cache-control', 'no-cache').sendFile('index.html');
     });
   }

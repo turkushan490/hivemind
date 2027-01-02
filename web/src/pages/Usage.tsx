@@ -3,6 +3,7 @@ import type { UsageItem, UsageReport } from '@hivemind/shared';
 import { useState } from 'react';
 import { CountUp } from '../components/Motion';
 import { useStored } from '../stored';
+import { ComfyUsage } from './ComfyUsage';
 import { DayChart, num, short, Tile } from './Stats';
 
 type Price = UsageReport['compare'][number];
@@ -52,8 +53,9 @@ export function Usage({ u: whole }: { u: UsageReport }) {
         <Tile label="Tokens in / out" value={`${num(all.input)} / ${num(all.output)}`} note="read / written by the AI" />
         <Tile label="AI calls" value={num(all.calls)} />
       </div>
+      <ComfyUsage r={whole.comfy} when={when} />
       <label className="flex flex-wrap items-center gap-2 text-sm text-slate-400">
-        Compare with
+        Compare the tokens with
         <select className="input w-auto max-w-full" value={price.id} onChange={(e) => setId(e.target.value)}>
           {u.compare.map((c) => (
             <option key={c.id} value={c.id}>
@@ -74,7 +76,7 @@ export function Usage({ u: whole }: { u: UsageReport }) {
             </div>
           ))}
         </div>
-        <p className="text-xs text-slate-500">Only tokens count here: pictures, voice and 3D are not in it.</p>
+        <p className="text-xs text-slate-500">Only tokens count here: pictures and 3D are counted above, voice is not.</p>
       </section>
 
       <section className="card space-y-2">

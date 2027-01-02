@@ -115,6 +115,29 @@ async function tellExtern(r: Row, text: string, status: 'done' | 'failed' | 'sto
   endExtern(r.extern_id, { text, ms: Date.now() - r.made_at, status });
 }
 
+/** R355: this job went well: the same one (same key, program and request) that failed before this was asked is solved. */
+async function solveSame(r: Row) {
+  const [{ solveErrors }, { safePath }] = await Promise.all([import('../errors.js'), import('./files.js')]);
+  // Every 3D job keeps its picture under a new name: the picture itself is compared.
+  const wish = (input: string) => {
+    const { image, ...rest } = JSON.parse(input) as Input;
+    return JSON.stringify(rest) + (image ? readFileSync(safePath(image)).toString('base64') : '');
+  };
+  const failed = db
+    .prepare("SELECT j.id, j.input FROM outside_jobs j JOIN error_log e ON e.ref = 'job:' || j.id AND e.solved_at IS NULL WHERE j.status = 'failed' AND j.owner_id = ? AND j.token_id IS ? AND j.client = ? AND j.kind = ? AND j.ended_at <= ?")
+    .all(r.owner_id, r.token_id, r.client, r.kind, r.made_at) as { id: string; input: string }[];
+  if (!failed.length) return;
+  const mine = wish(r.input);
+  const same = failed.filter((f) => {
+    try {
+      return wish(f.input) === mine;
+    } catch {
+      return false; // its picture is gone: not sure, so it stays red
+    }
+  });
+  solveErrors(same.map((f) => `job:${f.id}`));
+}
+
 /** The next one: of the model that is loaded now, so it loads once; but nobody waits longer than ten minutes for that. */
 export function pickNext<T extends { kind: string; input: string; made_at: number }>(waiting: T[], loaded: string | undefined, now: number): T | undefined {
   const oldest = waiting[0];
@@ -260,13 +283,14 @@ async function one(r: Row, more: boolean) {
     end('done', files);
     const { fileLink } = await import('../agent/boxKit.js');
     await tellExtern(r, files.map((f) => `${/\.(png|jpe?g|webp)$/i.test(f.name) ? '!' : ''}[${f.name}](${fileLink(f.path)})`).join('\n\n') || 'Done.', 'done');
+    if (files.length) await solveSame(r).catch(() => {}); // a made job never fails on this
   } catch (e) {
     const why = (e as Error).message;
     end(stop.signal.aborted ? 'stopped' : 'failed', [], stop.signal.aborted ? undefined : why);
     await tellExtern(r, stop.signal.aborted ? 'Stopped.' : why, stop.signal.aborted ? 'stopped' : 'failed').catch(() => {});
     if (!stop.signal.aborted) {
       const { logError } = await import('../errors.js');
-      logError({ source: 'run', message: `Job ${r.kind} (${r.client}): ${why}`, userId: r.owner_id });
+      logError({ source: 'run', message: `Job ${r.kind} (${r.client}): ${why}`, userId: r.owner_id, ref: `job:${r.id}` });
     }
   } finally {
     running.delete(r.id);

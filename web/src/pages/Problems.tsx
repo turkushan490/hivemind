@@ -22,12 +22,13 @@ const when = (at: string) => new Date(at.replace(' ', 'T') + 'Z').toLocaleString
 const LEVELS: { v: LevelFilter; label: string }[] = [
   { v: 'all', label: 'All' },
   { v: 'problem', label: 'Problems' },
+  { v: 'solved', label: 'Solved' },
   { v: 'notice', label: 'Notices' },
 ];
-/** R219: red for a problem, a calmer orange for a notice; the word too, not only the colour. */
+/** R219: red for a problem, a calmer orange for a notice, green for a solved one (R355); the word too, not only the colour. */
 const LevelChip = ({ p }: { p: Problem }) =>
-  isNotice(p) ? <span className="rounded border border-amber-700/60 px-1.5 text-xs text-amber-300">Notice</span> : <span className="rounded border border-red-700/70 px-1.5 text-xs text-red-300">Problem</span>;
-const cardCls = (p: Problem, quiet: boolean) => (isNotice(p) ? 'border-amber-900/40 bg-amber-950/10' : p.seen || quiet ? 'border-red-900/50' : 'border-red-800 bg-red-950/20');
+  isNotice(p) ? <span className="rounded border border-amber-700/60 px-1.5 text-xs text-amber-300">Notice</span> : p.solvedAt ? <span className="rounded border border-emerald-700 px-1.5 text-xs text-emerald-300">Solved</span> : <span className="rounded border border-red-700/70 px-1.5 text-xs text-red-300">Problem</span>;
+const cardCls = (p: Problem, quiet: boolean) => (isNotice(p) ? 'border-amber-900/40 bg-amber-950/10' : p.solvedAt ? 'border-emerald-800 bg-emerald-950/20' : p.seen || quiet ? 'border-red-900/50' : 'border-red-800 bg-red-950/20');
 
 export function Problems({ onSeen, active, isAdmin = false }: { onSeen: () => void; active: boolean; isAdmin?: boolean }) {
   const [list, setList] = useState<Problem[]>([]);
@@ -53,7 +54,7 @@ export function Problems({ onSeen, active, isAdmin = false }: { onSeen: () => vo
 
   const shown = hideRestarts ? list.filter((p) => !isRestart(p)) : list;
   const rows = groupRows(shown);
-  const words = (n: number) => (level === 'notice' ? `${n} notice${n === 1 ? '' : 's'}` : level === 'problem' ? `${n} problem${n === 1 ? '' : 's'}` : `${n} ${n === 1 ? 'entry' : 'entries'}`);
+  const words = (n: number) => (level === 'notice' ? `${n} notice${n === 1 ? '' : 's'}` : level === 'problem' || level === 'solved' ? `${n} ${level === 'solved' ? 'solved ' : ''}problem${n === 1 ? '' : 's'}` : `${n} ${n === 1 ? 'entry' : 'entries'}`);
   const bulk = async (action: 'archive' | 'restore' | 'delete', all: boolean) => {
     const ids = all ? shown.map((p) => p.id) : [...(pick ?? [])];
     if (!ids.length) return;
@@ -89,8 +90,10 @@ export function Problems({ onSeen, active, isAdmin = false }: { onSeen: () => vo
     level === 'notice'
       ? 'Delete every notice in the log, archived ones too? Problems stay. This cannot be undone.'
       : level === 'problem'
-        ? 'Delete every problem in the log, archived ones too? Notices stay. This cannot be undone.'
-        : 'Delete every problem and notice in the log, archived ones too? This cannot be undone.';
+        ? 'Delete every open (red) problem in the log, archived ones too? Solved ones and notices stay. This cannot be undone.'
+        : level === 'solved'
+          ? 'Delete every solved problem in the log, archived ones too? Open problems and notices stay. This cannot be undone.'
+          : 'Delete every problem (solved ones too) and notice in the log, archived ones too? This cannot be undone.';
 
   const one = (p: Problem) => (
     <details className={`min-w-0 flex-1 rounded-md border p-2 text-sm ${cardCls(p, archived)}`}>
@@ -101,6 +104,7 @@ export function Problems({ onSeen, active, isAdmin = false }: { onSeen: () => vo
           #{p.id} · {when(p.at)}
         </span>
         <span className={`w-full break-words ${isNotice(p) ? 'text-slate-300' : 'text-slate-200'}`}>{p.message}</span>
+        {p.solvedAt && <span className="w-full text-xs text-emerald-300">Solved: the program asked again and got its answer, {when(p.solvedAt)}</span>}
       </summary>
       {p.runId && <p className="mt-1 text-xs text-slate-500">Run {p.runId}</p>}
       {p.detail && <pre className="mt-2 max-h-72 overflow-auto text-xs whitespace-pre-wrap text-slate-400">{p.detail}</pre>}
@@ -155,7 +159,7 @@ export function Problems({ onSeen, active, isAdmin = false }: { onSeen: () => vo
     <div className="card space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="font-semibold">Problems</h2>
-        <span className="text-sm text-slate-400">Red: something failed (counts for the badge). Orange: a notice about normal work. Newest first, kept after restarts.</span>
+        <span className="text-sm text-slate-400">Red: something failed (counts for the badge). Green: it failed, but the program asked again and got its answer. Orange: a notice about normal work. Newest first, kept after restarts.</span>
       </div>
       <NightQuestionsHere active={active} isAdmin={isAdmin} />
       <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -196,7 +200,7 @@ export function Problems({ onSeen, active, isAdmin = false }: { onSeen: () => vo
               void load();
             }}
           >
-            {level === 'notice' ? 'Clear notices' : level === 'problem' ? 'Clear problems' : 'Clear all'}
+            {level === 'notice' ? 'Clear notices' : level === 'problem' ? 'Clear problems' : level === 'solved' ? 'Clear solved' : 'Clear all'}
           </button>
         )}
       </div>
@@ -235,6 +239,8 @@ export function Problems({ onSeen, active, isAdmin = false }: { onSeen: () => vo
           <p className="text-sm text-slate-500">Nothing archived.</p>
         ) : level === 'notice' ? (
           <p className="text-sm text-slate-500">No notices.</p>
+        ) : level === 'solved' ? (
+          <p className="text-sm text-slate-500">No solved problems.</p>
         ) : (
           <p className="text-sm text-emerald-400">No problems. Everything ran fine.</p>
         ))}

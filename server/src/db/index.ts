@@ -990,6 +990,11 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX outside_jobs_status ON outside_jobs(status, made_at);
   ALTER TABLE api_tokens ADD COLUMN may TEXT NOT NULL DEFAULT '';
   `,
+  // R355: what a failure belongs to (an outside chat, question or job), and when that got its answer after all.
+  `
+  ALTER TABLE error_log ADD COLUMN ref TEXT;
+  ALTER TABLE error_log ADD COLUMN solved_at TEXT;
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

@@ -5,14 +5,16 @@ import { authenticate, requireUser } from './auth.js';
 
 /** Admins see every problem; users see their own plus server-wide ones. */
 const scope = (admin: boolean) => (admin ? '1 = 1' : '(user_id = ? OR user_id IS NULL)');
-/** R219: ?level=problem | notice narrows a list or a clear; anything else = both. */
+/** R355: a problem that is still red. */
+const OPEN = "level = 'problem' AND solved_at IS NULL";
+/** R219: ?level=problem | solved | notice narrows a list or a clear; anything else = all. */
 const levelOf = (q: unknown) => {
-  const l = String((q as { level?: string } | undefined)?.level ?? '');
-  return l === 'problem' || l === 'notice' ? l : undefined;
+  const l = (q as { level?: string } | undefined)?.level;
+  return l === 'problem' ? ` AND ${OPEN}` : l === 'solved' ? ' AND solved_at IS NOT NULL' : l === 'notice' ? " AND level = 'notice'" : '';
 };
 
 export function problemRoutes(app: FastifyInstance) {
-  /** ?archived=1: the Archived view (R57); otherwise the problems not archived. R219: ?level=problem|notice. */
+  /** ?archived=1: the Archived view (R57); otherwise the problems not archived. R219: ?level=problem|solved|notice. */
   app.get('/api/problems', { preHandler: requireUser }, async (req) => {
     const admin = req.user!.role === 'admin';
     const args = admin ? [] : [req.user!.id];
@@ -20,7 +22,7 @@ export function problemRoutes(app: FastifyInstance) {
     const level = levelOf(req.query);
     return db
       .prepare(
-        `SELECT id, at, source, level, message, detail, run_id AS runId, seen, archived FROM error_log WHERE archived = ${archived} AND ${scope(admin)}${level ? ` AND level = '${level}'` : ''} ORDER BY id DESC LIMIT 200`,
+        `SELECT id, at, source, level, message, detail, run_id AS runId, seen, archived, solved_at AS solvedAt FROM error_log WHERE archived = ${archived} AND ${scope(admin)}${level} ORDER BY id DESC LIMIT 200`,
       )
       .all(...args)
       .map((r: any) => ({ ...r, seen: !!r.seen, archived: !!r.archived }));
@@ -55,11 +57,11 @@ export function problemRoutes(app: FastifyInstance) {
     return { changed: Number(db.prepare(sql).run(...args).changes) };
   });
 
-  /** R219: only real problems raise the badge; a notice never does. */
+  /** R219: only real problems raise the badge; a notice or a solved one (R355) never does. */
   app.get('/api/problems/unseen', { preHandler: requireUser }, async (req) => {
     const admin = req.user!.role === 'admin';
     const row = db
-      .prepare(`SELECT COUNT(*) AS n FROM error_log WHERE seen = 0 AND archived = 0 AND level = 'problem' AND ${scope(admin)}`)
+      .prepare(`SELECT COUNT(*) AS n FROM error_log WHERE seen = 0 AND archived = 0 AND ${OPEN} AND ${scope(admin)}`)
       .get(...(admin ? [] : [req.user!.id])) as { n: number };
     return { unseen: row.n };
   });
@@ -70,11 +72,11 @@ export function problemRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  /** Clears the log (archived ones too). R219: ?level=problem|notice clears only those; returns how many went. */
+  /** Clears the log (archived ones too). R219: ?level=problem|solved|notice clears only those; returns how many went. */
   app.delete('/api/problems', { preHandler: requireUser }, async (req) => {
     const admin = req.user!.role === 'admin';
     const level = levelOf(req.query);
-    const r = db.prepare(`DELETE FROM error_log WHERE ${admin ? '1 = 1' : 'user_id = ?'}${level ? ` AND level = '${level}'` : ''}`).run(...(admin ? [] : [req.user!.id]));
+    const r = db.prepare(`DELETE FROM error_log WHERE ${admin ? '1 = 1' : 'user_id = ?'}${level}`).run(...(admin ? [] : [req.user!.id]));
     return { ok: true, changed: Number(r.changes) };
   });
 

@@ -746,6 +746,8 @@ export interface Problem {
   seen: boolean;
   /** R57: archived (out of the list, shown in the Archived view). */
   archived?: boolean;
+  /** R355: when the outside program got its answer after all (green, not counted). */
+  solvedAt?: string | null;
 }
 
 // ---- Decisions (Jev and friends) ----

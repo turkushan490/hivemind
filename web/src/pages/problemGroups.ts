@@ -2,7 +2,7 @@
 // first and last time; the single ones open under it. Problems are never grouped. Nothing is deleted.
 import type { Problem } from '@hivemind/shared';
 
-export type LevelFilter = 'all' | 'problem' | 'notice';
+export type LevelFilter = 'all' | 'problem' | 'solved' | 'notice';
 
 /** Missing level (an older server) = a problem. */
 export const isNotice = (p: Problem) => p.level === 'notice';

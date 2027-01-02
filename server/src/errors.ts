@@ -19,6 +19,8 @@ export interface LoggedError {
   detail?: string;
   userId?: string;
   runId?: string;
+  /** R355: what it belongs to, so solveErrors can find it. */
+  ref?: string;
 }
 
 const KEEP = 1000;
@@ -36,12 +38,24 @@ export function logError(e0: LoggedError): number | undefined {
   appendLog(e.source, e.message, e.detail);
   try {
     const r = db
-      .prepare('INSERT INTO error_log (source, level, message, detail, user_id, run_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(e.source, e.level === 'notice' ? 'notice' : 'problem', e.message.slice(0, 2000), e.detail?.slice(0, 20000) ?? null, e.userId ?? null, e.runId ?? null);
+      .prepare('INSERT INTO error_log (source, level, message, detail, user_id, run_id, ref) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(e.source, e.level === 'notice' ? 'notice' : 'problem', e.message.slice(0, 2000), e.detail?.slice(0, 20000) ?? null, e.userId ?? null, e.runId ?? null, e.ref ?? null);
     db.prepare('DELETE FROM error_log WHERE id <= (SELECT MAX(id) FROM error_log) - ?').run(KEEP);
     return Number(r.lastInsertRowid);
   } catch (err) {
     console.error('could not log error', err, e);
+  }
+}
+
+/** R355: the newest entry now; a call remembers it at its start, so it only solves what failed before that. */
+export const lastErrorId = () => (db.prepare('SELECT MAX(id) AS id FROM error_log').get() as { id: number | null }).id ?? 0;
+
+/** R355: what these refs belong to went well after all: their open problems (up to this id) are solved. Never throws. */
+export function solveErrors(refs: string[], upTo = Number.MAX_SAFE_INTEGER): void {
+  try {
+    db.prepare("UPDATE error_log SET solved_at = datetime('now') WHERE level = 'problem' AND solved_at IS NULL AND id <= ? AND ref IN (SELECT value FROM json_each(?))").run(upTo, JSON.stringify(refs));
+  } catch (err) {
+    console.error('could not mark problems as solved', err);
   }
 }
 

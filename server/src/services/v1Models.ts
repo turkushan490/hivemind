@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { externRecall } from './externMemory.js';
 import { usageRef } from './usageLog.js';
 import { apiKeepAlive } from './t3sync.js';
@@ -17,7 +18,7 @@ import { outsidePlace, outsideTurn, TEXT_TURN } from './outsideLine.js';
 import { callCost } from './pricing.js';
 import { runLimits } from './runLimits.js';
 import { newId } from '../crypto.js';
-import { logError } from '../errors.js';
+import { lastErrorId, logError, solveErrors } from '../errors.js';
 import { clientName, endExtern, keepsExtern, sessionOf, startExtern, type ExternMessage } from './externChats.js';
 import { takeKeysOut, takeKeysOutDeep } from './vault.js';
 import type { User } from '../api/auth.js';
@@ -177,7 +178,7 @@ function externSafe<T>(work: () => T): T | undefined {
 }
 
 /** The External tab: this call as a chat (services/externChats.ts); the row its answer goes in, or undefined when it is not kept. */
-function externStart(req: FastifyRequest, user: User, model: string, sent: ChatMessage[]): { answerId: number; resume?: string } | undefined {
+function externStart(req: FastifyRequest, user: User, model: string, sent: ChatMessage[]): { chatId: string; answerId: number; resume?: string } | undefined {
   return externSafe(() => {
     if (!keepsExtern(user)) return undefined;
     const header = (name: string) => {
@@ -188,6 +189,21 @@ function externStart(req: FastifyRequest, user: User, model: string, sent: ChatM
     const row = startExtern(user.id, { client: clientName(header('x-hivemind-client'), req.headers['user-agent']), session: sessionOf(header('x-hivemind-session'), messages), messages, model });
     usageRef(row.chatId);
     return row;
+  });
+}
+
+/**
+ * R355: what a problem of this call belongs to (the last one), and every earlier one a good answer solves. With a session
+ * that is the chat. Without one, chats are told apart by the first question only, and a script may ask that about a hundred
+ * pictures: then it is the whole conversation up to each message.
+ */
+function problemRefs(chatId: string, session: unknown, messages: ChatMessage[]): string[] {
+  if (typeof session === 'string' && session.trim()) return [chatId];
+  const hash = createHash('sha256');
+  return messages.map((m) => {
+    hash.update(JSON.stringify([m.role, m.content, m.toolCalls?.map((t) => [t.name, t.arguments]), m.images?.length]));
+    for (const i of m.images ?? []) hash.update(createHash('sha256').update(i.data).digest());
+    return `${chatId}:${hash.copy().digest('hex')}`;
   });
 }
 
@@ -210,6 +226,7 @@ export async function callApiModel(
   },
 ) {
   const { user, id, providerId, model, provider: p, body } = o;
+  const errorsBefore = lastErrorId();
   noteCall(req, { model: id });
   if (!allowedFor(user).model(providerId, model)) return reply.code(403).send(apiError(`You may not use ${model} (Settings → Access)`, 'permission_error', 'model_not_allowed'));
   let messages: ChatMessage[];
@@ -297,6 +314,7 @@ export async function callApiModel(
   const now = startLiveCall(req, id, tools?.length ?? 0);
   const extern = externStart(req, user, id, messages);
   const externId = extern?.answerId;
+  const refs = extern ? problemRefs(extern.chatId, req.headers['x-hivemind-session'], messages) : [];
   if (req.headers['x-hivemind-memory'] === '1' && user.tokenId && !user.scope) {
     const question = messages.filter((m) => m.role === 'user').at(-1)?.content ?? '';
     const earlier = await externRecall(user.id, question).catch(() => undefined);
@@ -318,6 +336,8 @@ export async function callApiModel(
   const calls: { id: string; name: string; arguments: string; extra?: Record<string, unknown> }[] = [];
   let usage = { prompt_tokens: 0, completion_tokens: 0 };
   let stopped: 'length' | undefined;
+  /** The model said it was done; a connection that broke off does not. */
+  let complete = false;
   let tooLong: string | undefined;
   // R339: a model that writes the same piece over and over never ends by itself (the chats had this check, this did not).
   let stuckText = new StuckTail();
@@ -512,6 +532,7 @@ export async function callApiModel(
       } else if (c.type === 'done') {
         usage = { prompt_tokens: c.inputTokens ?? 0, completion_tokens: c.outputTokens ?? 0 };
         stopped = c.stopped;
+        complete = !c.stopped;
         genMs = c.genMs;
       }
     }
@@ -560,7 +581,7 @@ export async function callApiModel(
     const gone = reply.raw.destroyed && !looped;
     const why = looped ?? (unloaded ? `${model} was stopped by Unload` : undefined) ?? (stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped: nothing came in for ${seconds} seconds` : (err as Error).message);
     // R354: too long for the model is the asking program's mistake: a notice.
-    if (!gone && !unloaded) logError({ source: 'run', ...(tooLong && { level: 'notice' as const }), message: `/v1 ${id}: ${why}`, userId: user.id });
+    if (!gone && !unloaded) logError({ source: 'run', ...(tooLong && { level: 'notice' as const }), message: `/v1 ${id}: ${why}`, userId: user.id, ref: refs.at(-1) });
     const answer = tooLong ? apiError(why, 'invalid_request_error', 'context_length_exceeded') : apiError(why, 'server_error', 'model_failed');
     if (reply.raw.destroyed) externEnd('stopped');
     else externEnd('failed', why);
@@ -580,6 +601,7 @@ export async function callApiModel(
   const finish = toolCalls.length ? 'tool_calls' : stopped === 'length' ? 'length' : 'stop';
   noteCall(req, { finish });
   externEnd(stop.signal.aborted ? 'stopped' : 'done');
+  if (complete && !stop.signal.aborted && (content.trim() || toolCalls.length)) solveErrors(refs, errorsBefore);
   try {
     const cost = callCost(info, model, usage.prompt_tokens, usage.completion_tokens);
     db.prepare('INSERT INTO run_usage (run_id, owner_id, node_id, node_type, provider_id, model, input_tokens, output_tokens, cost, gen_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(

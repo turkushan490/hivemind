@@ -2,11 +2,12 @@
 
 Every error in HiveMind is shown live and kept in the **Problems** tab, also after a restart. Look there first.
 
-The Problems tab has two kinds of entries:
+The Problems tab has three kinds of entries:
 - **Problem** (red): something failed, crashed or was lost. Only problems count for the number and dot on the tab.
+- **Solved** (green): a call, picture, music or 3D job of an outside program failed, but the program asked the same again and got its answer. It no longer counts for the badge.
 - **Notice** (orange, calmer): HiveMind's own normal work, for example "GPU priority: Moved … to make room", "Nightly model test: 13 models tested", "Speech to text was slow". Notices never raise the badge. A model that failed in the night, or was not finished in its hour, is a notice with a question on the Model test page (and on top of Problems): Yes tests it once more, No and Never at night switch it off for the night until you switch it on again. The night test only does what was never tested.
 
-The **All / Problems / Notices** filter is remembered in your browser. The same notice several times in a row shows as one card with "8×" and its first and last time; open it to see each one (nothing is deleted). **Clear** follows the filter and says what it deletes.
+The **All / Problems / Solved / Notices** filter is remembered in your browser. The same notice several times in a row shows as one card with "8×" and its first and last time; open it to see each one (nothing is deleted). **Clear** follows the filter and says what it deletes.
 
 **A page part did not load after an update.** When the server was updated while a page was open, its old files are gone. The page then reloads itself once (a notice; text in the chat box is kept). It does not reload while you are recording or uploading. If it still fails after that reload, you get a card with a **Reload** button, and a problem is logged.
 
